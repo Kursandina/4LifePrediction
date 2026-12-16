@@ -1,0 +1,327 @@
+// importassist.js — Importación asistida.
+//  • Aviso global cuando los datos están vencidos o hay reportes nuevos en el equipo.
+//  • Subir/arrastrar los reportes al servidor local (se reconocen solos por su contenido).
+//  • Procesamiento en segundo plano con barra de progreso real y avisos de coherencia entre reportes.
+
+const IA = { status: null, lastCheck: 0, polling: false };
+
+function iaL(es, en) { return AppState.currentLang === 'es' ? es : en; }
+function iaEsc(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+function iaNowKey() { return new Date().toISOString().slice(0, 7); }
+function iaMonthName(m) { try { return formatMonthLong(m); } catch (e) { return m; } }
+
+async function iaFetchStatus(force) {
+  if (!force && IA.status && Date.now() - IA.lastCheck < 20000) return IA.status;
+  try {
+    const r = await fetch('/api/status', { cache: 'no-store' });
+    if (!r.ok) return IA.status;
+    IA.status = await r.json();
+    IA.lastCheck = Date.now();
+  } catch (e) { /* servidor no disponible: sin aviso */ }
+  return IA.status;
+}
+
+// ───────────── Barra de progreso (se pinta donde se le diga) ─────────────
+function iaPaint(host, html, tone) {
+  const el = typeof host === 'string' ? document.getElementById(host) : host;
+  if (!el) return;
+  const tones = {
+    info: ['var(--bg-subtle)', 'var(--border)'], ok: ['rgba(22,163,74,.10)', 'var(--success)'],
+    warn: ['rgba(245,158,11,.12)', 'var(--amber)'], err: ['rgba(239,68,68,.10)', 'var(--danger)'],
+  };
+  const [bg, bd] = tones[tone || 'info'];
+  el.style.display = 'block';
+  el.style.background = bg;
+  el.style.border = `1px solid ${bd}`;
+  el.style.borderRadius = 'var(--radius-md)';
+  el.style.padding = '12px 14px';
+  el.innerHTML = html;
+}
+
+function iaBar(stage, pct) {
+  return `<div style="font-weight:700; font-size:0.85rem; margin-bottom:6px;">⚡ ${iaEsc(stage)} · ${Math.round(pct)}%</div>
+    <div style="height:8px; background:var(--track-bg); border-radius:99px; overflow:hidden;">
+      <div style="height:100%; width:${Math.max(2, pct)}%; background:linear-gradient(90deg,#6C47FF,#06D6B8); border-radius:99px; transition:width .5s ease;"></div>
+    </div>`;
+}
+
+// ───────────── Procesar (en segundo plano en local, síncrono en Vercel serverless) ─────────────
+async function iaProcess(force, host) {
+  host = host || 'serverProcessStatus';
+  const btn = document.getElementById('btnProcessServer');
+  if (btn) { btn.disabled = true; }
+  const isServerless = typeof AUTH !== 'undefined' && AUTH.cfg && AUTH.cfg.serverless;
+  iaPaint(host, iaBar(iaL(isServerless ? 'Procesando en la nube (15-45s)…' : 'Iniciando…', isServerless ? 'Processing in cloud (15-45s)…' : 'Starting…'), isServerless ? 35 : 1));
+  try {
+    let res = {};
+    let warning = null;
+    if (isServerless) {
+      const r = await fetch('/api/process' + (force ? '?force=1' : ''), { method: 'POST', credentials: 'same-origin' });
+      const d = await r.json();
+      if (!r.ok || !d.success) {
+        const msg = d.error || d.message || 'No se pudo procesar';
+        const canForce = /forzar/i.test(msg);
+        iaPaint(host, `❌ ${iaEsc(msg)}${canForce ? ` <button class="btn btn-secondary btn-sm" style="margin-left:8px;" onclick="iaProcess(true,'${host}')">${iaL('Procesar de todos modos', 'Process anyway')}</button>` : ''}`, 'err');
+        if (btn) btn.disabled = false;
+        return false;
+      }
+      res = { activeMonth: d.activeMonth, seconds: d.seconds || d.executionTimeSeconds, targetFile: d.targetFile, dpFile: d.dpFile };
+      warning = d.warning || null;
+    } else {
+      const r = await fetch('/api/process?async=1' + (force ? '&force=1' : ''), { method: 'POST', credentials: 'same-origin' });
+      const d = await r.json();
+      if (!d.started && !d.running) {
+        iaPaint(host, `❌ ${iaEsc(d.message || d.error || 'No se pudo iniciar el procesamiento')}`, 'err');
+        if (btn) btn.disabled = false;
+        return false;
+      }
+      // sondeo del avance
+      let st;
+      do {
+        await new Promise(resWait => setTimeout(resWait, 700));
+        const sr = await fetch('/api/process/status', { cache: 'no-store', credentials: 'same-origin' });
+        st = await sr.json();
+        if (st.running) iaPaint(host, iaBar(st.stage, st.pct));
+      } while (st.running);
+
+      if (st.error) {
+        const canForce = /forzar/i.test(st.error);
+        iaPaint(host, `❌ ${iaEsc(st.error)}${canForce ? ` <button class="btn btn-secondary btn-sm" style="margin-left:8px;" onclick="iaProcess(true,'${host}')">${iaL('Procesar de todos modos', 'Process anyway')}</button>` : ''}`, 'err');
+        if (btn) btn.disabled = false;
+        return false;
+      }
+      res = st.result || {};
+      warning = st.warning || null;
+    }
+    await store.loadFromServerDataset();
+    iaRefreshCoverage();
+    IA.status = null;
+    iaPaint(host, `<div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+        <div><div style="font-weight:800; color:var(--success);">✅ ${iaL('Listo en', 'Done in')} ${res.seconds}s · ${iaL('mes', 'month')} <strong>${iaEsc(iaMonthName(res.activeMonth))}</strong></div>
+          <div style="font-size:0.78rem; color:var(--text-secondary); margin-top:2px;">${store.affiliates.length.toLocaleString('es-CO')} ${iaL('afiliados cargados', 'affiliates loaded')} · ${iaEsc(res.targetFile)} + ${iaEsc(res.dpFile)}</div>
+          ${warning ? `<div style="margin-top:6px; font-size:0.78rem; color:var(--amber); font-weight:600;">⚠️ ${iaEsc(warning)}</div>` : ''}</div>
+        <div style="display:flex; gap:8px;"><button class="btn btn-primary btn-sm" onclick="navigateTo('dashboard')">📊 ${iaL('Ver Dashboard', 'Dashboard')}</button>
+          <button class="btn btn-secondary btn-sm" onclick="navigateTo('today')">✅ ${iaL('Qué hacer hoy', 'Today')}</button></div></div>`, warning ? 'warn' : 'ok');
+    if (btn) { btn.disabled = false; btn.innerHTML = `⚡ ${iaL('Procesar de nuevo', 'Process again')}`; }
+    renderSidebar(); renderHeader();
+    if (typeof showToast === 'function') showToast(iaL('Datos actualizados', 'Data updated'), 'success');
+    return true;
+  } catch (e) {
+    iaPaint(host, `❌ ${iaEsc(e.message)}`, 'err');
+    if (btn) btn.disabled = false;
+    return false;
+  }
+}
+
+// Reemplaza al procesamiento síncrono anterior (el botón "Procesar Archivos del Mes")
+async function triggerServerProcess() { return iaProcess(false, 'serverProcessStatus'); }
+
+// ───────────── Subida de reportes ─────────────
+// Con MongoDB el servidor no acepta cuerpos grandes: el archivo se envía en partes de 3,5 MB
+const IA_CHUNK = 3500000;
+async function iaUploadChunked(file, onProgress) {
+  const total = Math.max(1, Math.ceil(file.size / IA_CHUNK));
+  let last = {};
+  for (let i = 0; i < total; i++) {
+    const blob = file.slice(i * IA_CHUNK, (i + 1) * IA_CHUNK);
+    const url = `/api/upload?name=${encodeURIComponent(file.name)}&idx=${i}&total=${total}&size=${file.size}`;
+    let r = null;
+    for (let attempt = 0; attempt < 3; attempt++) {           // reintenta una parte si la red falla
+      try { r = await fetch(url, { method: 'POST', body: blob, credentials: 'same-origin' }); break; }
+      catch (e) { if (attempt === 2) throw new Error('No se pudo conectar con el servidor'); }
+    }
+    let d = {};
+    try { d = await r.json(); } catch (e) { /* respuesta no JSON */ }
+    if (!r.ok) throw new Error(d.message || ('Error ' + r.status));
+    last = d;
+    onProgress((i + 1) / total);
+  }
+  return last;
+}
+
+async function iaMaybeGzip(file) {
+  if (!file || typeof CompressionStream === 'undefined' || /\.gz$/i.test(file.name)) return file;
+  try {
+    const gzBlob = await new Response(file.stream().pipeThrough(new CompressionStream('gzip'))).blob();
+    if (gzBlob && gzBlob.size > 0 && gzBlob.size < file.size * 0.95) {
+      return new File([gzBlob], file.name + '.gz', { type: 'application/gzip' });
+    }
+  } catch (e) { /* respaldo: subir sin comprimir */ }
+  return file;
+}
+
+async function iaUploadOne(file, onProgress, onStage) {
+  if (onStage) onStage(iaL('Comprimiendo', 'Compressing') + ' ' + file.name);
+  const uploadFile = await iaMaybeGzip(file);
+  if (onStage) {
+    const ratio = uploadFile !== file ? ` (${(uploadFile.size / 1e6).toFixed(1)} MB)` : '';
+    onStage(iaL('Subiendo', 'Uploading') + ' ' + uploadFile.name + ratio);
+  }
+  if (typeof AUTH !== 'undefined' && AUTH.cfg && AUTH.cfg.chunkedUpload) return iaUploadChunked(uploadFile, onProgress);
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/api/upload?name=' + encodeURIComponent(uploadFile.name));
+    xhr.upload.onprogress = e => { if (e.lengthComputable) onProgress(e.loaded / e.total); };
+    xhr.onload = () => {
+      let d = {};
+      try { d = JSON.parse(xhr.responseText); } catch (e) { /* respuesta no JSON */ }
+      xhr.status === 200 ? resolve(d) : reject(new Error(d.message || ('Error ' + xhr.status)));
+    };
+    xhr.onerror = () => reject(new Error('No se pudo conectar con el servidor local'));
+    xhr.send(uploadFile);
+  });
+}
+
+async function iaUploadFiles(fileList, host) {
+  host = host || 'serverProcessStatus';
+  const files = [...fileList];
+  if (!files.length) return;
+  const got = {};
+  for (const f of files) {
+    try {
+      let label = iaL('Subiendo', 'Uploading') + ' ' + f.name;
+      iaPaint(host, iaBar(label, 5));
+      const d = await iaUploadOne(
+        f,
+        p => iaPaint(host, iaBar(label, p * 100)),
+        msg => { label = msg; iaPaint(host, iaBar(label, 5)); }
+      );
+      got[d.kind] = d.saved;
+    } catch (e) {
+      iaPaint(host, `❌ ${iaEsc(f.name)}: ${iaEsc(e.message)}`, 'err');
+      return;
+    }
+  }
+  IA.status = null;
+  if (got.target && got.dp) {
+    await iaProcess(false, host);
+  } else {
+    const have = got.target ? 'Target Report' : 'Distributor Performance';
+    const miss = got.target ? 'Distributor Performance' : 'Target Report';
+    iaPaint(host, `✅ ${iaL('Recibí el', 'Received')} <strong>${have}</strong>. ${iaL('Falta el', 'Still missing the')} <strong>${miss}</strong> ${iaL('del mismo corte; súbelo y se procesa solo.', 'from the same cut; upload it and it will process automatically.')}
+      <button class="btn btn-secondary btn-sm" style="margin-left:8px;" onclick="iaProcess(false,'${host}')">${iaL('Procesar con el último que haya', 'Process with latest available')}</button>`, 'warn');
+  }
+  iaInject();
+}
+
+function iaPickFiles() {
+  const inp = document.createElement('input');
+  inp.type = 'file'; inp.multiple = true; inp.accept = '.csv,.txt,.xls,.xlsx,.xlsb,.gz';
+  inp.onchange = () => iaUploadFiles(inp.files, document.getElementById('iaBanner') ? 'iaBannerStatus' : 'serverProcessStatus');
+  inp.click();
+}
+
+// ───────────── Aviso global ─────────────
+function iaDismissKey(kind) { return `ia_dismiss_${kind}_${store.activeMonth || ''}`; }
+
+async function iaInject() {
+  const content = document.getElementById('contentArea');
+  if (!content || !store.affiliates.length || AppState.currentPage === 'import') {
+    const old = document.getElementById('iaBanner'); if (old) old.remove();
+    return;
+  }
+  const st = await iaFetchStatus();
+  const info = st && st.detectedInfo;
+  const dataMonth = store.activeMonth;
+  const stale = dataMonth && dataMonth < iaNowKey();
+  const newer = info && info.anyNewer;
+  const kind = newer ? 'newer' : (stale ? 'stale' : null);
+  let old = document.getElementById('iaBanner');
+  let dismissed = false;
+  try { dismissed = kind && sessionStorage.getItem(iaDismissKey(kind)) === '1'; } catch (e) { /* sin almacenamiento */ }
+  if (!kind || dismissed) { if (old) old.remove(); return; }
+  if (old) old.remove();
+
+  const names = info ? [info.target && info.target.name, info.dp && info.dp.name].filter(Boolean).join(' + ') : '';
+  const html = newer
+    ? `<div><strong>📥 ${iaL('Hay reportes más nuevos que tus datos', 'Newer reports than your data')}</strong>
+         <div style="font-size:0.8rem; color:var(--text-secondary); margin-top:2px;">${iaEsc(names)} · ${iaL('datos actuales:', 'current data:')} ${iaEsc(iaMonthName(dataMonth))}</div></div>
+       <div style="display:flex; gap:8px; flex-wrap:wrap;"><button class="btn btn-primary btn-sm" onclick="iaProcess(false,'iaBannerStatus')">⚡ ${iaL('Procesar ahora', 'Process now')}</button>
+         <button class="btn btn-ghost btn-sm" onclick="iaDismiss('newer')">${iaL('Después', 'Later')}</button></div>`
+    : `<div><strong>📅 ${iaL('Tus datos son de', 'Your data is from')} ${iaEsc(iaMonthName(dataMonth))}</strong>
+         <div style="font-size:0.8rem; color:var(--text-secondary); margin-top:2px;">${iaL('Ya estamos en', 'It is now')} ${iaEsc(iaMonthName(iaNowKey()))}: ${iaL('los días al cierre y las prioridades se calculan con la fecha de hoy. Descarga el Target Report y el Distributor Performance del backoffice y suéltalos aquí.', 'priorities use today\'s date. Download the new reports and drop them here.')}</div></div>
+       <div style="display:flex; gap:8px; flex-wrap:wrap;"><button class="btn btn-primary btn-sm" onclick="iaPickFiles()">📤 ${iaL('Subir reportes', 'Upload reports')}</button>
+         <button class="btn btn-secondary btn-sm" onclick="navigateTo('import')">${iaL('Ir a Importar', 'Go to Import')}</button>
+         <button class="btn btn-ghost btn-sm" onclick="iaDismiss('stale')">${iaL('Ocultar', 'Hide')}</button></div>`;
+  const div = document.createElement('div');
+  div.id = 'iaBanner';
+  div.style.cssText = 'margin-bottom:16px; padding:12px 16px; border-radius:var(--radius-md); background:rgba(245,158,11,.12); border:1px solid rgba(245,158,11,.4); border-left:4px solid var(--amber);';
+  div.innerHTML = `<div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;">${html}</div><div id="iaBannerStatus" style="display:none; margin-top:10px;"></div>`;
+  div.ondragover = e => { e.preventDefault(); div.style.outline = '2px dashed var(--primary)'; };
+  div.ondragleave = () => { div.style.outline = ''; };
+  div.ondrop = e => { e.preventDefault(); div.style.outline = ''; iaUploadFiles(e.dataTransfer.files, 'iaBannerStatus'); };
+  content.insertBefore(div, content.firstChild);
+}
+
+function iaDismiss(kind) {
+  try { sessionStorage.setItem(iaDismissKey(kind), '1'); } catch (e) { /* sin almacenamiento */ }
+  const el = document.getElementById('iaBanner'); if (el) el.remove();
+}
+
+// El banner se reinyecta tras cada cambio de página
+(function () {
+  const baseNavigate = navigateTo;
+  window.navigateTo = function () {
+    const r = baseNavigate.apply(this, arguments);
+    setTimeout(iaInject, 0);
+    return r;
+  };
+  setTimeout(iaInject, 1500);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { IA.status = null; iaInject(); } });
+})();
+
+
+// ───────────── Cobertura: cuántos datos traían los archivos y cuáles se usan ─────────────
+function iaRefreshCoverage() {
+  const el = document.getElementById('iaCoverage');
+  if (el) el.innerHTML = renderCoverageCard();
+}
+
+function renderCoverageCard() {
+  const c = store.coverage;
+  if (!c) return '';
+  const f = n => Math.round(n || 0).toLocaleString('es-CO');
+  const t = c.target || {}, p = c.performance || {}, a = c.inApp || {}, n = c.notListed || {};
+  const perfTotal = (p.loaded || 0);
+  const seg = (label, value, color, hint) => ({ label, value, color, hint });
+  const segs = [
+    seg(iaL('También en el Target', 'Also in the Target'), a.fromTarget, '#6C47FF', iaL('Tienen datos del mes en curso: se pronostican.', 'Have current-month data: forecast.')),
+    seg(iaL('Activos el último mes (VP ≥ 100)', 'Active last month (PV ≥ 100)'), a.activeLastClosed, '#06D6B8', iaL('Se listan con su historial; sin datos del mes en curso.', 'Listed with history; no current-month data.')),
+    seg(iaL('Líderes y patrocinadores', 'Leaders and sponsors'), (a.leaders || 0) + (a.sponsors || 0), '#FF8A34', iaL('Diamante+ con volumen reciente o patrocinadores de activos.', 'Diamond+ with recent volume, or sponsors.')),
+    seg(iaL('Inactivos con historial', 'Inactive with history'), n.inactiveWithHistory, '#94A3B8', iaL('Tuvieron volumen en algún mes pero no están activos: cuentan en las gráficas, no en la lista.', 'Counted in charts, not listed.')),
+    seg(iaL('Sin volumen en 12 meses', 'No volume in 12 months'), n.noVolume12m, '#CBD5E1', iaL('Registrados sin actividad: cuentan en el total de la red.', 'Registered without activity.')),
+  ];
+  const sum = segs.reduce((s, x) => s + (x.value || 0), 0) || 1;
+  const bar = segs.map(x => `<div title="${iaEsc(x.label)}: ${f(x.value)}" style="width:${Math.max(0.4, 100 * (x.value || 0) / sum).toFixed(2)}%; background:${x.color};"></div>`).join('');
+  const legend = segs.map(x => `
+    <div style="display:flex; gap:8px; align-items:flex-start; font-size:0.8rem;">
+      <span style="width:11px; height:11px; border-radius:3px; background:${x.color}; margin-top:3px; flex:none;"></span>
+      <div style="flex:1;"><strong>${f(x.value)}</strong> · ${iaEsc(x.label)}<div style="color:var(--text-muted); font-size:0.72rem;">${iaEsc(x.hint)}</div></div>
+    </div>`).join('');
+  const listed = a.total || 0;
+  const mir = store.network && store.network.current && store.network.current.volumeMirror;
+  const mirWarn = mir && mir.likelyNotStarted ? `<div style="margin-bottom:14px; padding:10px 14px; border-radius:var(--radius-md); background:rgba(245,158,11,.12); border:1px solid rgba(245,158,11,.45); font-size:0.8rem;">⚠️ <strong>${iaL('Control de frescura del Target:', 'Target freshness check:')}</strong> ${f(mir.identical)} ${iaL('de', 'of')} ${f(mir.comparable)} ${iaL('afiliados tienen VP, LP 3 Niveles y OV idénticos a su último mes cerrado. El reporte aún no trae volumen del mes nuevo.', 'affiliates have PV, 3-Level LP and OV identical to the last closed month. No new-month volume yet.')}</div>` : '';
+  return `
+    <div class="card" style="margin-bottom:20px;">
+      <div class="card-header">
+        <div>
+          <div class="card-title">📊 ${iaL('Qué traían los archivos y qué se usa', 'What the files had and what is used')}</div>
+          <div class="card-subtitle">${iaL('Nada se descarta en silencio: aquí está el desglose del último procesamiento.', 'Nothing is silently dropped: breakdown of the last run.')}</div>
+        </div>
+      </div>
+      ${mirWarn}
+      <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); gap:12px; margin-bottom:14px;">
+        <div class="stat-mini"><div class="stat-label">Target Report · ${iaEsc(iaMonthName(t.month))}</div><div class="stat-value">${f(t.loaded)}<small style="font-size:0.8rem; color:var(--text-muted);"> / ${f(t.rows)} ${iaL('filas', 'rows')}</small></div></div>
+        <div class="stat-mini"><div class="stat-label">Distributor Performance · ${iaL('hasta', 'up to')} ${iaEsc(iaMonthName(p.lastClosedMonth))}</div><div class="stat-value">${f(p.loaded)}<small style="font-size:0.8rem; color:var(--text-muted);"> / ${f(p.rows)} ${iaL('filas', 'rows')}</small></div></div>
+        <div class="stat-mini"><div class="stat-label">${iaL('Afiliados en la lista de la app', 'Affiliates listed in the app')}</div><div class="stat-value">${f(listed)}</div></div>
+        <div class="stat-mini"><div class="stat-label">${iaL('Usados en gráficas y modelos', 'Used in charts and models')}</div><div class="stat-value">${f(c.usedForAnalytics)}</div></div>
+      </div>
+      <div style="font-size:0.78rem; color:var(--text-muted); margin-bottom:6px;">${iaL('Distributor Performance: ', 'Distributor Performance: ')}${f(perfTotal)} ${iaL('afiliados, por qué se listan o no', 'affiliates, why listed or not')}</div>
+      <div style="display:flex; height:22px; border-radius:11px; overflow:hidden; background:var(--track-bg); margin-bottom:14px;">${bar}</div>
+      <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:10px 18px;">${legend}</div>
+      <div style="margin-top:14px; font-size:0.76rem; color:var(--text-muted); line-height:1.5;">
+        ${iaL('Python no tiene ningún límite de filas: leyó', 'Python has no row limit: it read')} <strong>${f(p.rows)}</strong> ${iaL('filas del Performance', 'Performance rows')}${p.skipped ? ` (${f(p.skipped)} ${iaL('descartada(s) por no ser un afiliado, p. ej. totales o pie de página', 'discarded as non-affiliate rows, e.g. totals/footer')})` : ''}${t.skipped ? `, ${f(t.skipped)} ${iaL('del Target', 'from the Target')}` : ''}.
+        ${iaL('Los', 'The')} ${f(c.usedForAnalytics)} ${iaL('afiliados alimentan las gráficas de red, la retención y los modelos; la lista solo incluye a quienes tienen algo accionable.', 'affiliates feed network charts, retention and models; the list only includes actionable ones.')}
+      </div>
+    </div>`;
+}

@@ -1,0 +1,19 @@
+{
+  "_comentario": "Parametros editables del modelo de complejidad. Las tasas son supuestos iniciales de negocio; el motor las ajusta por actividad de cada afiliado y el backtest calibra las probabilidades finales con tus datos reales.",
+  "includePreferredCustomers": false,
+  "frontline_enrolled": { "ratePerMonth": 0.45, "complexity": 3, "label": "Inscribir frontal activo (100+ VP)" },
+  "total_enrolled":     { "ratePerMonth": 0.60, "complexity": 3, "label": "Inscritos totales" },
+  "personal_volume":    { "complexity": 1, "label": "Volumen personal (VP 100)" },
+  "lp3":                { "complexity": 3, "label": "LP en 3 niveles" },
+  "ov":                 { "complexity": 4, "label": "Volumen organizacional (OV)" },
+  "legs": {
+    "complexity": 5,
+    "cycleMonthsByLegRank": {
+      "builder_elite": 4, "diamond": 7, "diamond_elite": 10, "presidential": 13,
+      "presidential_elite": 16, "bronze": 19, "bronze_elite": 22, "silver": 25,
+      "silver_elite": 28, "gold": 31, "gold_elite": 34
+    }
+  },
+  "holdProbability": 0.95,
+  "calibrationBlendKnownStructure": 0.5
+}

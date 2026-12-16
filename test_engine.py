@@ -1,0 +1,806 @@
+"""
+Pruebas del motor predictivo y del mailer. Ejecutar:  python -m unittest test_engine -v
+No envía correos reales ni toca data/contacts.csv ni data/email_log.jsonl (usa carpeta temporal).
+"""
+import copy
+import os
+import tempfile
+import unittest
+
+import csv
+import churn
+import mailer
+import predictor
+import processor
+import snapshots
+
+
+def make_aff(i, name='Ana Pérez', p3=60, vp=120, **kw):
+    a = {
+        'id': str(i), 'name': name, 'rankId': 'builder', 'highestRank': 'builder', 'vp': vp,
+        'targetRank': 'Constructor Élite', 'enrollerId': '999', 'enrollerName': 'Líder Uno',
+        'advancementEval': {'status': 'onTrack', 'currentRank': 'Constructor', 'targetRank': 'Constructor Élite',
+                            'progress': 70, 'missingRequirements': ['Faltan 300 LP en 3 niveles']},
+        'forecast': {'eligible': True, 'probability': {'1': 30, '3': p3, '6': 80}, 'etaLabel': 'En ~2 meses',
+                     'requirements': [{'key': 'lp3', 'label': 'LP 3 niveles', 'current': 700, 'required': 1000,
+                                       'gap': 300, 'met': False, 'monthsNeeded': 2.1, 'complexity': 3}],
+                     'bottleneck': {'label': 'LP 3 niveles'}},
+        'history': [{'vp': 120}],
+        'builderBonus': {},
+    }
+    a.update(kw)
+    return a
+
+
+class FakeSMTP:
+    sent = []
+
+    def send_message(self, msg):
+        FakeSMTP.sent.append(msg)
+
+    def quit(self):
+        pass
+
+
+class MailerTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        d = self.tmp.name
+        self._orig = (mailer.CONTACTS_FILE, mailer.LOG_FILE, mailer.DATA_DIR)
+        mailer.CONTACTS_FILE = os.path.join(d, 'contacts.csv')
+        mailer.LOG_FILE = os.path.join(d, 'log.jsonl')
+        mailer.DATA_DIR = d
+        FakeSMTP.sent = []
+        self.cfg = copy.deepcopy(mailer.DEFAULT_CONFIG)
+        self.cfg['from']['email'] = 'equipo@ejemplo.co'
+        self.cfg['limits']['secondsBetween'] = 0
+        self.ds = {'affiliates': [make_aff(1), make_aff(2, 'Bob'), make_aff(3, 'Cleo'), make_aff(4, 'Low', p3=10)]}
+        mailer.import_contacts_csv('id,email,optout\n1,ana@ejemplo.co,\n2,bob@ejemplo.co,1\n4,low@ejemplo.co,\n')
+
+    def tearDown(self):
+        mailer.CONTACTS_FILE, mailer.LOG_FILE, mailer.DATA_DIR = self._orig
+        self.tmp.cleanup()
+
+    def test_plan_skips(self):
+        plan = mailer.build_plan('avance', dataset=self.ds, cfg=self.cfg)
+        by = {p['id']: p['skip'] for p in plan}
+        self.assertEqual(by, {'1': None, '2': 'baja', '3': 'sin_email'})  # '4' no entra: prob < 40
+
+    def test_dry_run_never_sends(self):
+        r = mailer.send_campaign('avance', live=False, cfg=self.cfg, dataset=self.ds, smtp_factory=lambda c: FakeSMTP(), sleep=lambda s: None)
+        self.assertEqual((r['dryRun'], r['sent']), (1, 0))
+        self.assertEqual(FakeSMTP.sent, [])
+
+    def test_live_blocked_by_config(self):
+        with self.assertRaises(PermissionError):
+            mailer.send_campaign('avance', live=True, cfg=self.cfg, dataset=self.ds, smtp_factory=lambda c: FakeSMTP())
+
+    def test_live_send_and_cooldown(self):
+        self.cfg['liveSendEnabled'] = True
+        r = mailer.send_campaign('avance', live=True, cfg=self.cfg, dataset=self.ds, smtp_factory=lambda c: FakeSMTP(), sleep=lambda s: None)
+        self.assertEqual(r['sent'], 1)
+        self.assertEqual(FakeSMTP.sent[0]['To'], 'ana@ejemplo.co')
+        self.assertIn('List-Unsubscribe', FakeSMTP.sent[0])
+        r2 = mailer.send_campaign('avance', live=True, cfg=self.cfg, dataset=self.ds, smtp_factory=lambda c: FakeSMTP(), sleep=lambda s: None)
+        self.assertEqual(r2['sent'], 0)  # cooldown de 7 días
+        self.assertEqual(len(FakeSMTP.sent), 1)
+
+    def test_dry_run_does_not_trigger_cooldown(self):
+        mailer.send_campaign('avance', live=False, cfg=self.cfg, dataset=self.ds)
+        plan = mailer.build_plan('avance', dataset=self.ds, cfg=self.cfg)
+        self.assertIsNone([p for p in plan if p['id'] == '1'][0]['skip'])
+
+    def test_html_is_escaped(self):
+        a = make_aff(9, '<script>alert(1)</script> X')
+        a['enrollerName'] = '"><img src=x onerror=1>'
+        _s, html_body, _t = mailer.build_message('avance', a, self.cfg)
+        self.assertNotIn('<script>', html_body)
+        self.assertNotIn('<img src=x', html_body)
+
+    def test_probability_hidden_by_default(self):
+        _s, html_body, _t = mailer.build_message('avance', make_aff(1, p3=63), self.cfg)
+        self.assertNotIn('63%', html_body)
+
+    def test_invalid_contacts_rejected(self):
+        res = mailer.import_contacts_csv('id,email\n7,no-es-un-correo\n8,ok@ejemplo.co\n')
+        self.assertEqual(res['invalid'], 1)
+
+    def test_save_config_never_stores_password(self):
+        saved = mailer.CONFIG_FILE
+        mailer.CONFIG_FILE = os.path.join(self.tmp.name, 'cfg.json')
+        try:
+            out = mailer.save_config({'smtp': {'host': 'h', 'port': '465', 'security': 'ssl', 'password': 'secreto'}})
+            self.assertNotIn('password', out['smtp'])
+            self.assertEqual(out['smtp']['port'], 465)
+        finally:
+            mailer.CONFIG_FILE = saved
+
+    def test_digest_groups_by_enroller(self):
+        mailer.import_contacts_csv('id,email\n999,lider@ejemplo.co\n')
+        plan = mailer.build_plan('digest_matriculador', dataset=self.ds, cfg=self.cfg)
+        self.assertEqual(len(plan), 1)
+        self.assertIsNone(plan[0]['skip'])
+        subj, _h, _t = mailer.build_message('digest_matriculador', {}, self.cfg, plan[0]['_item']['ctx'])
+        self.assertIn('afiliado', subj)
+
+
+class PredictorTests(unittest.TestCase):
+    def test_volume_probability_monotonic_in_gap(self):
+        series = [500, 600, 700, 800]
+        near = predictor.p_volume(800, 900, series, 2)
+        far = predictor.p_volume(800, 3000, series, 2)
+        self.assertGreater(near, far)
+
+    def test_met_requirement_holds(self):
+        self.assertEqual(predictor.p_volume(1000, 900, [900, 950, 1000], 0), 1.0)
+
+    def test_p_count_bounds(self):
+        self.assertEqual(predictor.p_count(3, 3, 0.4, 1, 0.95), 0.95)
+        self.assertEqual(predictor.p_count(0, 2, 0.4, 0, 0.95), 0.0)
+        self.assertTrue(0 < predictor.p_count(0, 2, 0.4, 6, 0.95) < 1)
+
+    def test_interp_curve_monotone(self):
+        c = predictor.interp_curve(0.05, 0.2, 0.3)
+        self.assertTrue(all(c[i] <= c[i + 1] + 1e-12 for i in range(len(c) - 1)))
+        self.assertLessEqual(max(c), 0.99)
+
+    def test_legs_key_fixed(self):
+        import processor
+        self.assertEqual(processor.count_legs_for_rank({'builder_elite': 2, 'diamond': 1}, 'builder_elite'), 3)
+
+    def test_isotonic_non_decreasing(self):
+        curve = predictor.fit_isotonic([0.1, 0.2, 0.3, 0.4], [1, 0, 0, 1])
+        ys = [y for _x, y in curve]
+        self.assertEqual(ys, sorted(ys))
+
+
+TARGET_HEADER = ('Print;View;Drill;DistId;EnglishName;Name;IntlName;RankDescription;LastPARDescription;HighRankID;'
+                 'HighRankDescription;LP;AccumulatedPGLP;PCLP;FrontLineEnrolled;TotalEnrolled;Lvl3GLP;OrgLP;'
+                 'BuildEliteLegs;DiamLegs;DiamEliteLegs;PresLegs;BronzeLegs;BronzeEliteLegs;SilverLegs;SilverEliteLegs;'
+                 'GoldLegs;GoldEliteLegs;PlatLegs;PlatEliteLegs;Lvl;BillCountry;BillState;LastUpdated;Path;MobilePhone;'
+                 'IntlID;G4LDPID').split(';')
+
+
+def write_target(path, people):
+    with open(path, 'w', encoding='utf-8-sig', newline='') as f:
+        w = csv.writer(f, delimiter=';')
+        w.writerow(TARGET_HEADER)
+        for p in people:
+            row = {h: '' for h in TARGET_HEADER}
+            row.update({'DistId': p['id'], 'EnglishName': p['name'], 'RankDescription': p['rank'],
+                        'HighRankDescription': p['high'], 'LP': p['vp'], 'Lvl3GLP': p['lp3'], 'OrgLP': p['ov'],
+                        'FrontLineEnrolled': p['front'], 'TotalEnrolled': p['tot'], 'LastUpdated': '11/30/2026',
+                        'BuildEliteLegs': p.get('be', 0), 'MobilePhone': p.get('phone', ''), 'BillCountry': 'COLOMBIA'})
+            w.writerow([row[h] for h in TARGET_HEADER])
+
+
+def write_dp(path, people):
+    """Distributor Performance: 12 meses, columnas por posición (VP 23-34, LP3 35-46, OV 47-58, PAR 59-70)."""
+    with open(path, 'w', encoding='utf-8', newline='') as f:
+        w = csv.writer(f, delimiter=';')
+        w.writerow(['', '', '', '', 'Distributor Performance'])
+        head = [''] * 75
+        head[0] = 'Distid'
+        for i in range(12):
+            m, y = 10 - i, 2026
+            while m <= 0:
+                m += 12
+                y -= 1
+            for base in (23, 35, 47, 59):
+                head[base + i] = f'{m}/1/{y}'
+        w.writerow(head)
+        for p in people:
+            row = [''] * 75
+            row[0], row[2], row[7], row[10] = p['id'], p['name'], 'BOG', p['high']
+            for i in range(12):
+                row[23 + i] = p['vp'][i]
+                row[35 + i] = p['lp3'][i]
+                row[47 + i] = p['ov'][i]
+                row[59 + i] = p['par'][i]
+            row[71], row[72], row[73], row[74] = '900', 'Lider Uno', '900', 'Lider Uno'
+            w.writerow(row)
+
+
+class PipelineTests(unittest.TestCase):
+    """Importación completa con archivos sintéticos (no toca data/dataset.json real)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        d = self.tmp.name
+        self._orig = (processor.OUTPUT_FILE, snapshots.SNAP_DIR)
+        processor.OUTPUT_FILE = os.path.join(d, 'dataset.json')
+        snapshots.SNAP_DIR = os.path.join(d, 'snapshots')
+        grow = [1000 + 150 * i for i in range(12)][::-1]  # más reciente primero
+        self.target = os.path.join(d, 'Target Report.csv')
+        self.dp = os.path.join(d, 'Distributor Performance.csv')
+        write_target(self.target, [
+            {'id': '1001', 'name': 'Ana Constructora', 'rank': 'Builder Elite', 'high': 'Builder Elite', 'vp': 150,
+             'lp3': 3000, 'ov': 3500, 'front': 3, 'tot': 6},
+            {'id': '1002', 'name': 'Beto Elite', 'rank': 'Diamond', 'high': 'Diamond', 'vp': 120, 'lp3': 5200,
+             'ov': 6000, 'front': 3, 'tot': 6, 'be': 2, 'phone': '+573001112233'},
+        ])
+        write_dp(self.dp, [
+            {'id': '1001', 'name': 'Ana Constructora', 'high': 'Builder Elite', 'vp': [150] + [120] * 11, 'lp3': grow,
+             'ov': grow, 'par': ['Builder Elite'] * 12},
+            {'id': '1002', 'name': 'Beto Elite', 'high': 'Diamond', 'vp': [120] * 12, 'lp3': [5200] * 12,
+             'ov': [6000] * 12, 'par': ['Diamond'] * 12},
+            {'id': '1003', 'name': 'Cliente Pref', 'high': 'Affiliate', 'vp': [100] * 12, 'lp3': [0] * 12,
+             'ov': [0] * 12, 'par': ['Preferred Customer'] * 12},
+        ])
+
+    def tearDown(self):
+        processor.OUTPUT_FILE, snapshots.SNAP_DIR = self._orig
+        self.tmp.cleanup()
+
+    def run_it(self):
+        import contextlib
+        import io
+        with contextlib.redirect_stdout(io.StringIO()):
+            return processor.run_integration(self.target, self.dp)
+
+    def test_end_to_end(self):
+        payload = self.run_it()
+        self.assertTrue(os.path.exists(processor.OUTPUT_FILE))
+        self.assertTrue(os.path.exists(processor.OUTPUT_FILE + '.gz'))
+        self.assertEqual(payload['activeMonth'], '2026-11')
+        by = {a['id']: a for a in payload['affiliates']}
+        self.assertTrue(by['1001']['forecast']['eligible'])
+        self.assertEqual(len(by['1001']['history']), 12)  # los 12 meses, no 6
+        self.assertEqual(by['1002']['phone'], '+573001112233')
+
+    def test_preferred_customer_excluded(self):
+        payload = self.run_it()
+        pc = [a for a in payload['affiliates'] if a['id'] == '1003']
+        for a in pc:
+            self.assertFalse(a['forecast']['eligible'])
+            self.assertFalse(a['isPotentialAdvancement'])
+
+    def test_builder_elite_legs_counted(self):
+        # Diamante Élite exige 2 piernas Constructor Élite: Beto tiene 2 en las columnas del reporte
+        self.assertEqual(processor.paper_rank_order({'vp': 120, 'enrolled': 6, 'frontlineEnrolled': 3, 'lp3': 5200,
+                                                      'ov': 6000, 'legsByRank': {'builder_elite': 2}}), 5)
+        # ...y las piernas no pueden superar a los frontales
+        self.assertEqual(processor.paper_rank_order({'vp': 120, 'enrolled': 6, 'frontlineEnrolled': 3, 'lp3': 5200,
+                                                      'ov': 6000, 'legsByRank': {'builder_elite': 9}}), 5)
+        self.assertEqual(processor.paper_rank_order({'vp': 120, 'enrolled': 6, 'frontlineEnrolled': 1, 'lp3': 5200,
+                                                      'ov': 6000, 'legsByRank': {'builder_elite': 9}}), 1)  # solo Asociado
+
+    def test_paper_ready_but_not_promoted_is_flagged(self):
+        # Beto cumple todo en papel para Diamante Élite pero el reporte lo muestra en Diamante:
+        # NO debe aparecer como "100% listo"; hay un requisito oculto (piernas independientes)
+        payload = self.run_it()
+        b = {a['id']: a for a in payload['affiliates']}['1002']
+        self.assertEqual(b['targetRankId'], 'diamond_elite')
+        self.assertTrue(b['advancementEval']['hiddenGap'])
+        self.assertFalse(b['advancementEval']['isReady'])
+        self.assertLess(b['advancementEval']['progress'], 100)
+        legs = [r for r in b['forecast']['requirements'] if r['key'] == 'legs']
+        self.assertTrue(legs and not legs[0]['met'] and legs[0]['gap'] >= 1)
+        self.assertIn('consistency', payload['forecastModel'])
+
+    def test_snapshot_saved_and_accuracy_after_next_month(self):
+        self.run_it()
+        self.assertTrue(os.path.exists(os.path.join(snapshots.SNAP_DIR, '2026-11.json')))
+        aff = [{'id': '1001', 'rankId': 'diamond', 'highestRank': 'diamond'},
+               {'id': '1002', 'rankId': 'diamond', 'highestRank': 'diamond'}]
+        acc = snapshots.evaluate_accuracy('2026-12', aff, processor.RANK_BY_ID)
+        self.assertTrue(acc['available'])
+        self.assertEqual(acc['n'], 2)
+        self.assertEqual(acc['advanced'], 1)  # solo Ana superó su pico previo (Builder Elite)
+
+    def test_accuracy_unavailable_with_single_snapshot(self):
+        self.run_it()
+        acc = snapshots.evaluate_accuracy('2026-11', [], processor.RANK_BY_ID)
+        self.assertFalse(acc['available'])
+
+
+class RetentionTests(unittest.TestCase):
+    def test_vp_pair_for_non_target_uses_history(self):
+        a = {'inTargetReport': False, 'vp': 50, 'history': [{'vp': 60}, {'vp': 140}]}
+        self.assertEqual(mailer.vp_pair(a), (140, 60))
+        b = {'inTargetReport': True, 'vp': 60, 'history': [{'vp': 140}]}
+        self.assertEqual(mailer.vp_pair(b), (140, 60))
+
+    def test_retention_segment_detects_drop_for_non_target(self):
+        a = {'id': '1', 'rankId': 'builder', 'inTargetReport': False, 'vp': 60, 'history': [{'vp': 60}, {'vp': 140}]}
+        ok = {'id': '2', 'rankId': 'builder', 'inTargetReport': False, 'vp': 130, 'history': [{'vp': 130}, {'vp': 140}]}
+        seg = mailer.select_segment('retencion', [a, ok], mailer.DEFAULT_CONFIG)
+        self.assertEqual([x['id'] for x in seg], ['1'])
+
+
+class ChurnAndUploadTests(unittest.TestCase):
+    def _rec(self, vps):
+        # history viene del mas reciente al mas antiguo
+        return {'history': [{'vp': v, 'lp3': 0.0, 'ov': 0.0, 'paidRank': 'associate'} for v in reversed(vps)]}
+
+    def test_features_use_only_past_months(self):
+        x = churn.features([120, 130, 140], [0, 0, 0], [0, 0, 0], 2)
+        self.assertEqual(len(x), len(churn.FEATURE_NAMES))
+        self.assertEqual(x[0], 3.0)           # racha activa
+        x2 = churn.features([120, 130, 90], [0, 0, 0], [0, 0, 0], 2)
+        self.assertEqual(x2[0], 0.0)          # el último mes quedó bajo 100
+
+    def test_churn_model_learns_and_flags_unstable_affiliates(self):
+        import random
+        random.seed(3)
+        hist = {}
+        for i in range(600):
+            stable = i % 2 == 0
+            vps = [random.choice([150, 160, 170]) if stable else random.choice([0, 100, 0, 120]) for _ in range(12)]
+            hist[str(i)] = self._rec(vps)
+        res = churn.run_churn_backtest(hist, processor.RANK_BY_ID)
+        self.assertIsNotNone(res['model'])
+        self.assertGreater(res['metrics']['auc'], 0.6)
+        low = churn.predict_churn(res['model'], self._rec([160] * 12), 1)
+        high = churn.predict_churn(res['model'], self._rec([0, 120, 0, 0, 100, 0, 0, 120, 0, 0, 0, 100]), 1)
+        self.assertLess(low['risk'], high['risk'])
+
+    def test_churn_none_for_inactive_last_month(self):
+        res = churn.run_churn_backtest({str(i): self._rec([150] * 12) for i in range(20)}, processor.RANK_BY_ID)
+        self.assertIsNone(churn.predict_churn(res.get('model') or {'w': [0], 'mu': [], 'sd': []}, self._rec([150, 150, 150, 40]), 1))
+
+    def test_classify_upload(self):
+        import server
+        self.assertEqual(server.classify_report('Target_ReportNOV.csv', b''), 'target')
+        self.assertEqual(server.classify_report('Who is Close.xlsx', b''), 'target')
+        self.assertEqual(server.classify_report('Distributor_PerformanceDIC.csv', b''), 'dp')
+        self.assertEqual(server.classify_report('export.csv', b'Print;View;Drill;DistId;FrontLineEnrolled'), 'target')
+        self.assertIsNone(server.classify_report('notas.csv', b'a;b;c'))
+
+
+class CurrentRankTests(unittest.TestCase):
+    def test_current_rank_is_performance_highrank(self):
+        # Target dice "Asociado" hoy y HighRank Diamante, pero el Performance manda: Constructor Élite
+        a = {'rankId': 'associate', 'highestRank': 'diamond'}
+        self.assertEqual(processor.assign_current_rank(a, 'builder_elite'), 'builder_elite')
+        self.assertEqual(a['rankId'], 'builder_elite')
+        self.assertEqual(a['highestRank'], 'builder_elite')
+        self.assertEqual(a['qualifyingRankId'], 'associate')   # con qué califica hoy (solo para recalificar)
+
+    def test_fallback_when_performance_has_no_highrank(self):
+        a = {'rankId': 'builder', 'highestRank': 'diamond'}
+        self.assertEqual(processor.assign_current_rank(a, 'affiliate'), 'diamond')
+        b = {'rankId': 'preferred_customer', 'highestRank': 'affiliate'}
+        self.assertEqual(processor.assign_current_rank(b, None), 'preferred_customer')
+
+
+
+class AdvancesAndCurrentMonthTests(unittest.TestCase):
+    MONTHS = ['2026-11', '2026-10', '2026-09', '2026-08', '2026-07', '2026-06']   # reciente -> antiguo
+
+    def _rec(self, high, paid, dates=None):
+        hist = [{'month': m, 'vp': 150.0, 'lp3': 0, 'ov': 0, 'paidRank': p} for m, p in zip(self.MONTHS, paid)]
+        return {'id': 'x', 'highestRank': high, 'history': hist, 'rankDates': dates or {}, 'department': 'X'}
+
+    def test_requalification_is_not_an_advance(self):
+        # Fue Constructor Elite antes de la ventana: volver a pagarlo NO es un avance nuevo
+        rec = self._rec('builder_elite', ['builder_elite', 'builder_elite', 'builder_elite', 'builder', 'associate', 'associate'])
+        # cronologico: associate, associate, builder, builder_elite... base = primeros 3 meses (max builder)
+        net = processor.compute_network_analytics({'x': rec}, self.MONTHS)
+        self.assertEqual(net['advances'][3], 1)   # BE supera la base (builder) en pos 3 -> primer pago en ventana
+        net2 = processor.compute_network_analytics({'x': self._rec('builder_elite', ['builder', 'builder_elite', 'builder', 'builder_elite', 'builder', 'builder_elite'])}, self.MONTHS)
+        self.assertEqual(sum(net2['advances']), 0)   # alterna: ya estaba en la base, no hay avance
+
+    def test_diamond_plus_uses_official_dates(self):
+        rec = self._rec('diamond_elite', ['diamond'] * 6, {'diamond': '2020-01', 'diamond_elite': '2026-08'})
+        net = processor.compute_network_analytics({'x': rec}, self.MONTHS)
+        self.assertEqual(sum(net['advances']), 1)
+        self.assertEqual(net['advances'][net['months'].index('2026-08')], 1)
+
+    def test_current_month_from_target(self):
+        tgt = [{'id': 'x', 'vp': 120.0, 'rankId': 'diamond', 'highestRank': 'diamond', 'advancedThisMonth': True, 'name': 'X'},
+               {'id': 'y', 'vp': 20.0, 'rankId': 'builder', 'highestRank': 'builder', 'name': 'Y'}]
+        dp = {'x': self._rec('diamond', ['diamond'] * 6), 'y': self._rec('builder', ['builder'] * 6)}
+        cur = processor.compute_current_month(tgt, dp, self.MONTHS, '2026-12')
+        self.assertEqual(cur['month'], '2026-12')
+        self.assertEqual(cur['source'], 'target')
+        self.assertEqual(cur['activeNow'], 1)
+        self.assertEqual(cur['sameGroupActiveLastClosed'], 2)
+        self.assertEqual(len(cur['advancedThisMonth']), 1)
+
+
+class AuthTests(unittest.TestCase):
+    """Login con Google: verificación RS256, sesión firmada y lista de autorizados (sin red)."""
+    @classmethod
+    def setUpClass(cls):
+        import random, hashlib, base64, json, tempfile, os
+        import auth
+        cls.auth = auth
+        rnd = random.Random(7)
+
+        def is_prime(n):
+            if n < 2:
+                return False
+            for p in (2, 3, 5, 7, 11, 13, 17, 19, 23, 29):
+                if n % p == 0:
+                    return n == p
+            d, r = n - 1, 0
+            while d % 2 == 0:
+                d //= 2; r += 1
+            for _ in range(12):
+                a = rnd.randrange(2, n - 2)
+                x = pow(a, d, n)
+                if x in (1, n - 1):
+                    continue
+                for _ in range(r - 1):
+                    x = pow(x, 2, n)
+                    if x == n - 1:
+                        break
+                else:
+                    return False
+            return True
+
+        def prime(bits):
+            while True:
+                c = rnd.getrandbits(bits) | (1 << (bits - 1)) | 1
+                if is_prime(c):
+                    return c
+        p, q = prime(512), prime(512)
+        cls.n, cls.e = p * q, 65537
+        cls.d = pow(cls.e, -1, (p - 1) * (q - 1))
+        cls.b64 = staticmethod(lambda b: base64.urlsafe_b64encode(b).rstrip(b"=").decode())
+        cls.json = json
+        cls.hashlib = hashlib
+        jwk = {'kid': 'k1', 'kty': 'RSA', 'n': cls.b64(cls.n.to_bytes(128, 'big')), 'e': cls.b64(cls.e.to_bytes(3, 'big'))}
+        auth.JWKS_PROVIDER = lambda: {'keys': [jwk]}
+        os.environ['GOOGLE_CLIENT_ID'] = 'test-client'
+        os.environ.pop('FOURLIFE_AUTH', None)
+        cls.tmp = tempfile.mkdtemp()
+        auth.DATA_DIR = cls.tmp
+        auth.USERS_FILE = os.path.join(cls.tmp, 'users.json')
+        auth.SECRET_FILE = os.path.join(cls.tmp, 'secret')
+        auth.AUDIT_FILE = os.path.join(cls.tmp, 'audit.log')
+
+    @classmethod
+    def tearDownClass(cls):
+        import os
+        cls.auth.JWKS_PROVIDER = None
+        os.environ.pop('GOOGLE_CLIENT_ID', None)
+        os.environ.pop('ADMIN_EMAILS', None)
+
+    def _token(self, **over):
+        import time
+        now = int(time.time())
+        claims = {'iss': 'https://accounts.google.com', 'aud': 'test-client', 'exp': now + 600, 'iat': now,
+                  'email': 'ana@gmail.com', 'email_verified': True, 'name': 'Ana'}
+        claims.update(over.pop('claims', {}))
+        header = {'alg': over.pop('alg', 'RS256'), 'kid': over.pop('kid', 'k1')}
+        h = self.b64(self.json.dumps(header).encode()); b = self.b64(self.json.dumps(claims).encode())
+        si = (h + '.' + b).encode()
+        k = 128
+        t = self.auth._SHA256_PREFIX + self.hashlib.sha256(si).digest()
+        em = b'\x00\x01' + b'\xff' * (k - len(t) - 3) + b'\x00' + t
+        sig = pow(int.from_bytes(em, 'big'), self.d, self.n).to_bytes(k, 'big')
+        return h + '.' + b + '.' + self.b64(sig)
+
+    def test_valid_token(self):
+        c = self.auth.verify_google_id_token(self._token())
+        self.assertEqual(c['email'], 'ana@gmail.com')
+
+    def test_rejects_bad_tokens(self):
+        bad = [self._token(claims={'aud': 'otra-app'}), self._token(claims={'exp': 1}),
+               self._token(claims={'iss': 'https://evil.com'}), self._token(claims={'email_verified': False}),
+               self._token(kid='zzz'), self._token(alg='none')]
+        t = self._token()
+        h, b, sg = t.split('.')
+        forged = self.b64(self.json.dumps({'iss': 'accounts.google.com', 'aud': 'test-client', 'exp': 9999999999, 'iat': 1,
+                                           'email': 'jefe@gmail.com', 'email_verified': True}).encode())
+        bad.append(h + '.' + forged + '.' + sg)           # payload cambiado, firma vieja
+        bad.append('abc.def')
+        for tok in bad:
+            with self.assertRaises(self.auth.AuthError, msg=tok[:30]):
+                self.auth.verify_google_id_token(tok)
+
+    def test_allowlist_session_and_revocation(self):
+        import os
+        os.environ['ADMIN_EMAILS'] = 'jefe@gmail.com'
+        a = self.auth
+        self.assertIsNone(a.role_of('ana@gmail.com'))
+        a.set_user('Ana@Gmail.com', 'viewer', 'jefe@gmail.com')
+        self.assertEqual(a.role_of('ana@gmail.com'), 'viewer')
+        self.assertEqual(a.role_of('jefe@gmail.com'), 'admin')
+        ck = a.make_session('ana@gmail.com', 'Ana')
+        self.assertEqual(a.read_session(ck)['role'], 'viewer')
+        self.assertIsNone(a.read_session(ck[:-3] + 'abc'))          # firma alterada
+        self.assertIsNone(a.read_session(ck, now=10 ** 11))         # expirada
+        a.remove_user('ana@gmail.com', 'jefe@gmail.com')
+        self.assertIsNone(a.read_session(ck))                       # quitada de la lista = sin acceso
+        with self.assertRaises(ValueError):
+            a.set_user('jefe@gmail.com', 'viewer', 'x')              # el admin de entorno no se edita
+        with self.assertRaises(ValueError):
+            a.set_user('no-es-correo', 'viewer', 'x')
+
+    def test_rate_limiter(self):
+        rl = self.auth.RateLimiter(3, 60)
+        self.assertTrue(all(rl.allow('ip', now=100 + i) for i in range(3)))
+        self.assertFalse(rl.allow('ip', now=104))
+        self.assertTrue(rl.allow('ip', now=200))
+
+    def test_static_policy_blocks_sensitive_files(self):
+        import server
+        H = server.IntelligenceHubHandler
+        pol = lambda p: H._static_policy(H, p)
+        self.assertEqual(pol('/'), 'public')
+        self.assertEqual(pol('/js/app.js'), 'public')
+        self.assertEqual(pol('/data/dataset.json'), 'auth')
+        for p in ('/server.py', '/auth.py', '/config/email_config.json', '/import/Target_ReportDIC.csv',
+                  '/data/uploads/x.csv', '/data/allowed_users.json', '/data/.session_secret', '/data/audit.log',
+                  '/js/../server.py', '/%2e%2e/server.py', '/data/snapshots/2026-12.json'):
+            self.assertEqual(pol(p), 'deny', p)
+
+
+class StorageTests(unittest.TestCase):
+    """Persistencia en MongoDB (mongomock): usuarios, auditoría, dataset troceado, snapshots y subida por partes."""
+    def setUp(self):
+        import mongomock, storage, tempfile
+        self.storage = storage
+        storage.set_database(mongomock.MongoClient()['t'])
+        self.tmp = tempfile.mkdtemp()
+
+    def tearDown(self):
+        self.storage.set_database(None)
+
+    def test_users_and_audit_through_auth(self):
+        import auth, os
+        os.environ['ADMIN_EMAILS'] = 'jefe@gmail.com'
+        try:
+            auth.set_user('ana@gmail.com', 'viewer', 'jefe@gmail.com')
+            self.assertEqual(auth.role_of('ana@gmail.com'), 'viewer')
+            self.assertEqual({u['email'] for u in auth.list_users()}, {'jefe@gmail.com', 'ana@gmail.com'})
+            auth.remove_user('ana@gmail.com', 'jefe@gmail.com')
+            self.assertIsNone(auth.role_of('ana@gmail.com'))
+            auth.audit('login', email='jefe@gmail.com')
+            self.assertEqual(auth.read_audit(5)[0]['event'], 'login')
+        finally:
+            os.environ.pop('ADMIN_EMAILS', None)
+
+    def test_dataset_roundtrip_chunked_and_replaced(self):
+        import os, json, gzip
+        raw = os.urandom(7 * 1024 * 1024)                      # incompresible -> varios trozos
+        v1 = self.storage.dataset_put(raw, {'activeMonth': '2026-12'})
+        self.assertGreater(self.storage.dataset_meta()['chunks'], 1)
+        self.assertEqual(gzip.decompress(self.storage.dataset_gz()), raw)
+        n1 = self.storage.db().blobs.count_documents({})
+        import time; time.sleep(0.01)
+        self.storage.dataset_put(b'{"a":1}', {'activeMonth': '2027-01'})
+        self.assertEqual(self.storage.dataset_meta()['activeMonth'], '2027-01')
+        self.assertEqual(json.loads(gzip.decompress(self.storage.dataset_gz())), {'a': 1})
+        self.assertEqual(self.storage.db().blobs.count_documents({}), 1)     # la versión vieja se borró
+
+    def test_snapshots_roundtrip(self):
+        import os
+        d1, d2 = os.path.join(self.tmp, 'a'), os.path.join(self.tmp, 'b')
+        os.makedirs(d1)
+        open(os.path.join(d1, '2026-11.json'), 'w').write('{"x":1}')
+        self.assertEqual(self.storage.snapshots_up(d1), 1)
+        self.assertEqual(self.storage.snapshots_down(d2), 1)
+        self.assertEqual(open(os.path.join(d2, '2026-11.json')).read(), '{"x":1}')
+
+    def test_chunked_upload(self):
+        import os
+        data = os.urandom(8 * 1024 * 1024 + 123)
+        parts = [data[i:i + 3_500_000] for i in range(0, len(data), 3_500_000)]
+        self.storage.upload_start('Target_Report.csv', 'target', len(parts), len(data))
+        for i, p in enumerate(parts[:-1]):
+            r = self.storage.upload_part('Target_Report.csv', i, p)
+            self.assertFalse(r['complete'])
+        self.assertEqual(self.storage.uploads_complete(), [])            # incompleto no cuenta
+        r = self.storage.upload_part('Target_Report.csv', len(parts) - 1, parts[-1])
+        self.assertTrue(r['complete'])
+        out = self.storage.uploads_materialize(self.tmp)
+        self.assertEqual(open(out['Target_Report.csv'], 'rb').read(), data)
+        with self.assertRaises(ValueError):
+            self.storage.upload_part('Target_Report.csv', 99, b'x')
+        self.storage.uploads_clear()
+        self.assertEqual(self.storage.uploads_complete(), [])
+        self.assertEqual(self.storage.db().blobs.count_documents({}), 0)
+
+    def test_data_dir_on_vercel(self):
+        import os
+        os.environ['VERCEL'] = '1'
+        try:
+            self.assertEqual(self.storage.data_dir(), '/tmp/4life')
+        finally:
+            os.environ.pop('VERCEL', None)
+
+    def test_session_secret_required_without_disk(self):
+        import auth, os
+        os.environ.pop('FOURLIFE_SESSION_SECRET', None)
+        with self.assertRaises(RuntimeError):
+            auth._secret()
+
+
+class MultiRankAdvancementTests(unittest.TestCase):
+    """Soporte de avances de 2 o más rangos (salto directo o volumen cumplido para rango superior)."""
+
+    def test_live_multi_rank_jump_detected(self):
+        # HighRank=Asociado(1), califica en tiempo real como Constructor Élite(3) -> salto +2
+        aff = {
+            'id': 'm1', 'name': 'Salto En Vivo', 'rankId': 'associate', 'highestRank': 'associate',
+            'qualifyingRankId': 'builder_elite', 'inTargetReport': True,
+            'vp': 150, 'lp3': 1200, 'ov': 1200, 'enrolled': 3, 'frontlineEnrolled': 3, 'legsByRank': {}
+        }
+        ev = processor.evaluate_affiliate_advancement(aff)
+        self.assertEqual(ev['targetRankId'], 'builder_elite')
+        self.assertEqual(ev['ranksAhead'], 2)
+        self.assertTrue(ev['isReady'])
+        self.assertEqual(ev['status'], 'promoted')
+        self.assertTrue(ev['isPotential'])
+
+    def test_paper_multi_rank_jump_detected(self):
+        # HighRank=Constructor(2), cumple en papel todos los requisitos de Diamante(4) -> salto +2
+        aff = {
+            'id': 'm2', 'name': 'Salto Papel', 'rankId': 'builder', 'highestRank': 'builder',
+            'qualifyingRankId': 'builder', 'inTargetReport': True,
+            'vp': 150, 'lp3': 3500, 'ov': 4000, 'enrolled': 6, 'frontlineEnrolled': 3, 'legsByRank': {}
+        }
+        ev = processor.evaluate_affiliate_advancement(aff)
+        self.assertEqual(ev['targetRankId'], 'diamond')
+        self.assertEqual(ev['ranksAhead'], 2)
+        self.assertTrue(ev['hiddenGap'])
+        self.assertTrue(len(ev['multiRankTargets']) >= 2)
+        ids = [m['rankId'] for m in ev['multiRankTargets']]
+        self.assertIn('builder_elite', ids)
+        self.assertIn('diamond', ids)
+
+    def test_volume_funded_multi_rank_jump(self):
+        # Asociado(1) con 2/3 inscritos pero LP3=1122 (cumple volumen de Constructor Élite +2)
+        aff = {
+            'id': 'm3', 'name': 'Gloria Volumen', 'rankId': 'associate', 'highestRank': 'associate',
+            'qualifyingRankId': 'associate', 'inTargetReport': True,
+            'vp': 212, 'lp3': 1122, 'ov': 1122, 'enrolled': 2, 'frontlineEnrolled': 2, 'legsByRank': {}
+        }
+        ev = processor.evaluate_affiliate_advancement(aff)
+        self.assertEqual(ev['targetRankId'], 'builder_elite')
+        self.assertEqual(ev['ranksAhead'], 2)
+        self.assertTrue(ev['isPotential'])
+        ids = [m['rankId'] for m in ev['multiRankTargets']]
+        self.assertIn('builder', ids)
+        self.assertIn('builder_elite', ids)
+        self.assertIn('diamond', ids)
+
+    def test_zero_enrollee_affiliate_does_not_skip_associate(self):
+        # Afiliado(0) con 0 inscritos NO debe saltar a Constructor(2) solo porque Constructor tiene req_lvl3_glp=0
+        aff = {
+            'id': 'm4', 'name': 'Sin Inscritos', 'rankId': 'affiliate', 'highestRank': 'affiliate',
+            'qualifyingRankId': 'affiliate', 'inTargetReport': True,
+            'vp': 200, 'lp3': 200, 'ov': 200, 'enrolled': 0, 'frontlineEnrolled': 0, 'legsByRank': {}
+        }
+        ev = processor.evaluate_affiliate_advancement(aff)
+        self.assertEqual(ev['targetRankId'], 'associate')
+        self.assertEqual(ev['ranksAhead'], 1)
+
+    def test_gold_prior_silver_elite_guard(self):
+        # Plata(10) no debe saltar directo a Oro(12) sin haber alcanzado Plata Élite(11) antes
+        aff = {
+            'id': 'm5', 'name': 'Guarda Oro', 'rankId': 'silver', 'highestRank': 'silver',
+            'qualifyingRankId': 'silver', 'inTargetReport': True,
+            'vp': 200, 'lp3': 25000, 'ov': 300000, 'enrolled': 12, 'frontlineEnrolled': 6,
+            'legsByRank': {'bronze': 3}
+        }
+        ev = processor.evaluate_affiliate_advancement(aff)
+        self.assertEqual(ev['targetRankId'], 'silver_elite')
+        self.assertEqual(ev['ranksAhead'], 1)
+
+
+class VercelSetupTests(unittest.TestCase):
+    def test_vercel_entrypoint_and_config(self):
+        import json, server
+        from api import index as vercel_index
+        self.assertTrue(issubclass(vercel_index.handler, server.IntelligenceHubHandler))
+        with open('vercel.json', 'r', encoding='utf-8') as f:
+            cfg = json.load(f)
+        self.assertIn('api/index.py', cfg.get('functions', {}))
+        self.assertTrue(any(r.get('destination') == '/api/index.py' for r in cfg.get('rewrites', [])))
+
+
+class CompactDatasetAndGzTests(unittest.TestCase):
+    def test_pack_hydrate_roundtrip_preserves_fields(self):
+        payload = {
+            'version': 6,
+            'activeMonth': '2026-12',
+            'monthsTracked': ['2026-11', '2026-10'],
+            'stats': {'total': 3},
+            'affiliates': [
+                {
+                    'id': '101', 'name': 'Ana Lider', 'phone': '300111',
+                    'department': 'ANTIOQUIA', 'country': 'COLOMBIA',
+                    'rankId': 'diamond', 'qualifyingRankId': 'diamond',
+                    'lastPaidRank': 'builder_elite', 'highestRank': 'diamond',
+                    'vp': 150.5, 'lp3': 5200, 'ov': 12400,
+                    'enrolled': 6, 'frontlineEnrolled': 4, 'qualifiedLegs': 2,
+                    'legsByRank': {'builder_elite': 2}, 'orgLevel': 1,
+                    'active': True, 'inTargetReport': True, 'volumeMirrorsClosed': False,
+                    'isPotentialAdvancement': True, 'advancedThisMonth': True,
+                    'sponsorId': '10', 'enrollerId': '10', 'leaderId': '10',
+                    'enrollerName': 'Raiz', 'leaderName': 'Raiz',
+                    'status': 'potential', 'predictionScore': 82, 'ranksAhead': 1, 'ranksJumpedThisMonth': 1,
+                    'history': [
+                        {'month': '2026-11', 'vp': 120, 'lp3': 4100, 'ov': 9800, 'paidRank': 'builder_elite'},
+                        {'month': '2026-10', 'vp': 0, 'lp3': 0, 'ov': 0, 'paidRank': 'affiliate'},
+                    ],
+                    'advancementEval': {'eligible': True, 'nextRankId': 'diamond_elite', 'compliancePct': 88},
+                    'forecast': {'eligible': True, 'probability': 0.82},
+                    'churn': {'risk': 0.05, 'level': 'asegurado'},
+                    'builderBonus': {'eligible': True, 'tier': 2, 'bonusCOP': 480000},
+                },
+                {
+                    'id': '102', 'name': 'Cliente Pref', 'phone': '',
+                    'department': 'BOGOTA', 'country': 'COLOMBIA',
+                    'rankId': 'preferred_customer', 'qualifyingRankId': 'preferred_customer',
+                    'lastPaidRank': 'preferred_customer', 'highestRank': 'preferred_customer',
+                    'vp': 0, 'lp3': 0, 'ov': 0, 'enrolled': 0, 'frontlineEnrolled': 0, 'qualifiedLegs': 0,
+                    'legsByRank': {}, 'orgLevel': 0, 'active': False, 'inTargetReport': True,
+                    'volumeMirrorsClosed': False, 'isPotentialAdvancement': False, 'advancedThisMonth': False,
+                    'sponsorId': '101', 'enrollerId': '101', 'leaderId': '101',
+                    'enrollerName': 'Ana Lider', 'leaderName': 'Ana Lider',
+                    'status': 'not_applicable', 'predictionScore': 0, 'ranksAhead': 0, 'ranksJumpedThisMonth': 0,
+                    'history': [],
+                    'advancementEval': {'eligible': False, 'reason': 'Cliente Preferente sin rango de carrera',
+                                        'nextRankId': None, 'isReady': False, 'isClose': False, 'compliancePct': 0},
+                    'forecast': {'eligible': False, 'reason': 'Cliente Preferente'},
+                    'builderBonus': {'eligible': False, 'tier': 0, 'bonusCOP': 0},
+                },
+            ],
+        }
+        packed = processor.pack_dataset(payload)
+        self.assertEqual(packed['version'], 7)
+        self.assertNotIn('affiliates', packed)
+        self.assertEqual(len(packed['rows']), 2)
+
+        hydrated = processor.hydrate_dataset(packed)
+        self.assertEqual(len(hydrated['affiliates']), 2)
+        a0, a1 = hydrated['affiliates']
+        self.assertEqual(a0['id'], '101')
+        self.assertEqual(a0['vp'], 150.5)
+        self.assertEqual(a0['enrollerName'], 'Raiz')
+        self.assertEqual(a0['legsByRank'], {'builder_elite': 2})
+        self.assertEqual(a0['builderBonus']['bonusCOP'], 480000)
+        self.assertEqual(len(a0['history']), 1)
+        self.assertEqual(a1['forecast']['reason'], 'Cliente Preferente')
+        self.assertFalse(a1['inTargetReport'] is False)
+
+    def test_gz_upload_classification_and_parsing(self):
+        import gzip, tempfile, os, server
+        target_csv = (
+            'Updated: 2026-12-10\n'
+            'DistId,EnglishName,RankDescription,LastPARDescription,HighRankDescription,LP,Lvl3GLP,OrgLP,FrontLineEnrolled,TotalEnrolled\n'
+            '5001,Carlos Test,Diamond,Diamond,Diamond,150,4000,9000,4,8\n'
+        ).encode('utf-8')
+        dp_hdr = [''] * 75
+        dp_hdr[0], dp_hdr[2], dp_hdr[7], dp_hdr[10] = 'Distid', 'Name', 'Dept', 'HighRank'
+        dp_hdr[23] = '12/01/2025'
+        dp_hdr[71], dp_hdr[72], dp_hdr[73], dp_hdr[74] = 'Enroller', 'EnrollerName', 'Sponsor', 'SponsorName'
+        dp_row = [''] * 75
+        dp_row[0], dp_row[2], dp_row[7], dp_row[10] = '5001', 'Carlos Test', 'BOGOTA', 'Diamond'
+        dp_row[23], dp_row[35], dp_row[47], dp_row[59] = '120', '3500', '8000', 'Diamond'
+        dp_row[71], dp_row[72], dp_row[73], dp_row[74] = '1', 'Root', '1', 'Root'
+        dp_csv = (
+            'Distributor Performance\n'
+            'Parameters: Jan 2026\n'
+            + ','.join(dp_hdr) + '\n'
+            + ','.join(dp_row) + '\n'
+        ).encode('utf-8')
+        gz_target = gzip.compress(target_csv)
+        gz_dp = gzip.compress(dp_csv)
+        self.assertEqual(server.classify_report('reporte_uno.csv.gz', gz_target[:8192]), 'target')
+        self.assertEqual(server.classify_report('reporte_dos.csv.gz', gz_dp[:8192]), 'dp')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tp = os.path.join(tmp, 'target.csv.gz')
+            dp = os.path.join(tmp, 'dp.csv.gz')
+            with open(tp, 'wb') as f:
+                f.write(gz_target)
+            with open(dp, 'wb') as f:
+                f.write(gz_dp)
+            mk, t_affs = processor.process_target_report(tp)
+            months, d_hist = processor.process_distributor_performance(dp)
+            self.assertEqual(mk, '2026-12')
+            self.assertEqual(len(t_affs), 1)
+            self.assertEqual(t_affs[0]['id'], '5001')
+            self.assertEqual(months[0], '2025-12')
+            self.assertIn('5001', d_hist)
+
+
+if __name__ == '__main__':
+    unittest.main()

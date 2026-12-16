@@ -1,0 +1,11 @@
+id,name,email,phone,join_date,rank,vp,lp3,ov,enrolled,qualified_legs,sponsor_id,leader_id,leader_name,leader_rank
+A001,Juan García,juan.garcia@email.com,+57 300 123 4567,2026-01-15,Diamante,125,3200,5450,6,0,L001,L001,Carlos López,Presidencial
+A002,María Rodríguez,maria.rodriguez@email.com,+57 310 987 6543,2026-03-20,Constructor Élite,150,2850,4800,6,0,L001,L001,Carlos López,Presidencial
+A003,Pedro Martínez,pedro.martinez@email.com,+57 320 456 7890,2026-05-10,Asociado,100,450,620,2,0,A001,L001,Carlos López,Presidencial
+A004,Laura González,laura.gonzalez@email.com,+57 311 234 5678,2026-02-01,Constructor,110,950,1400,3,0,A001,L001,Carlos López,Presidencial
+A005,Diego Hernández,diego.hernandez@email.com,+57 315 876 5432,2026-04-12,Asociado,100,680,950,3,0,A002,L001,Carlos López,Presidencial
+A006,Sofía Pérez,sofia.perez@email.com,+57 302 345 6789,2026-01-25,Diamante Élite,140,8900,16400,8,2,L002,L002,Ana Sánchez,Diamante Élite
+A007,Andrés Sánchez,andres.sanchez@email.com,+57 318 765 4321,2026-06-05,Afiliado,75,180,220,0,0,A003,L001,Carlos López,Presidencial
+A008,Valentina Torres,valentina.torres@email.com,+57 300 543 2109,2026-03-15,Constructor,110,980,1520,3,0,L001,L001,Carlos López,Presidencial
+A009,Roberto Flores,roberto.flores@email.com,+57 312 654 3210,2026-02-20,Presidencial,200,14200,32000,9,2,L003,L003,Roberto Torres,Oro
+A010,Camila Rivera,camila.rivera@email.com,+57 316 432 1098,2026-05-30,Diamante,160,3950,6400,6,1,L004,L004,Mariana Cruz,Bronce

@@ -1,0 +1,827 @@
+"""
+server.py — 4Life Predict Intelligence Hub
+Servidor HTTP local de alto rendimiento con API de ingesta en segundo plano.
+Puerto: 8765
+"""
+
+import http.server
+import socket
+import socketserver
+import os
+import sys
+import json
+import time
+import zlib
+from urllib.parse import urlparse, parse_qs
+
+# Asegurar directorio de trabajo
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+os.chdir(BASE_DIR)
+import storage
+DATA_DIR = storage.data_dir()
+UPLOADS_DIR = os.path.join(DATA_DIR, 'uploads')
+os.makedirs(DATA_DIR, exist_ok=True)
+os.makedirs(UPLOADS_DIR, exist_ok=True)
+
+DATASET_FILE = os.path.join(DATA_DIR, 'dataset.json')
+
+# Importar processor
+import processor
+import mailer
+import auth
+import posixpath
+from urllib.parse import unquote
+import threading
+from datetime import datetime
+
+_uploads_sig = None
+
+
+def _sync_uploads_from_storage():
+    """Con MongoDB, los reportes subidos viven en la base: se arman en disco temporal solo si cambiaron."""
+    global _uploads_sig
+    if not storage.enabled():
+        return
+    try:
+        sig = tuple(sorted((u['name'], u['size']) for u in storage.uploads_complete()))
+        if sig != _uploads_sig:
+            storage.uploads_materialize(UPLOADS_DIR)
+            _uploads_sig = sig
+    except Exception as e:
+        print(f'[storage] no se pudieron preparar los reportes subidos: {e}')
+
+
+def find_candidate_files():
+    """Busca automáticamente los archivos más recientes en Desktop, Downloads y data/uploads."""
+    import glob
+    _sync_uploads_from_storage()
+    search_dirs = [
+        os.path.join(BASE_DIR, 'import'),  # Carpeta prioritaria mensual
+        UPLOADS_DIR,
+        os.path.expanduser(r'~\Downloads'),
+        os.path.expanduser(r'~\Desktop'),
+    ]
+    
+    target_candidates = []
+    dp_candidates = []
+    
+    for sdir in search_dirs:
+        if not os.path.exists(sdir):
+            continue
+        # Target Report
+        for pattern in ['*Target*.xls*', '*Target*.csv*', '*Who*is*Close*.xls*', '*Who*is*Close*.csv*']:
+            for p in glob.glob(os.path.join(sdir, pattern)):
+                if not os.path.basename(p).startswith('~$'):
+                    target_candidates.append(p)
+        # Distributor Performance
+        for pattern in ['*Distributor*Performance*.csv*', '*Distributor*Performance*.txt*', '*Distributor*Performance*.xls*']:
+            for p in glob.glob(os.path.join(sdir, pattern)):
+                if not os.path.basename(p).startswith('~$'):
+                    dp_candidates.append(p)
+
+    target_candidates.sort(key=lambda x: os.path.getmtime(x), reverse=True)
+    dp_candidates.sort(key=lambda x: os.path.getmtime(x), reverse=True)
+
+    def pick_best(candidates):
+        if not candidates:
+            return None
+        first = candidates[0]
+        csv_alts = [c for c in candidates if c.lower().endswith(('.csv', '.csv.gz'))]
+        if csv_alts:
+            if abs(os.path.getmtime(first) - os.path.getmtime(csv_alts[0])) < 3600:
+                return csv_alts[0]
+        return first
+
+    best_target = pick_best(target_candidates)
+    best_dp = pick_best(dp_candidates)
+
+    return {
+        'targetReport': best_target,
+        'distributorPerformance': best_dp,
+        'allFoundTargets': target_candidates[:3],
+        'allFoundDPs': dp_candidates[:3]
+    }
+
+_cached_mtime = 0
+_cached_dataset_info = None
+
+def get_cached_dataset_info():
+    global _cached_mtime, _cached_dataset_info
+    if storage.enabled():
+        try:
+            m = storage.dataset_meta()
+        except Exception as e:
+            return {'exists': True, 'error': str(e)}
+        if not m:
+            return {'exists': False}
+        return {'exists': True, 'generatedAt': m.get('generatedAt'), 'activeMonth': m.get('activeMonth'),
+                'executionTimeSeconds': m.get('executionTimeSeconds'), 'stats': m.get('stats'),
+                'fileSizeBytes': m.get('jsonBytes')}
+    if not os.path.exists(DATASET_FILE):
+        return {'exists': False}
+    try:
+        mtime = os.path.getmtime(DATASET_FILE)
+        if _cached_dataset_info is not None and mtime == _cached_mtime:
+            return _cached_dataset_info
+        with open(DATASET_FILE, 'r', encoding='utf-8') as f:
+            meta = json.load(f)
+            _cached_dataset_info = {
+                'exists': True,
+                'generatedAt': meta.get('generatedAt'),
+                'activeMonth': meta.get('activeMonth'),
+                'executionTimeSeconds': meta.get('executionTimeSeconds'),
+                'stats': meta.get('stats'),
+                'fileSizeBytes': os.path.getsize(DATASET_FILE)
+            }
+            _cached_mtime = mtime
+            return _cached_dataset_info
+    except Exception as e:
+        return {'exists': True, 'error': str(e)}
+
+def describe_candidates(c):
+    """Nombre, fecha y tamaño de los reportes detectados + si son más nuevos que el dataset actual."""
+    ds_m = os.path.getmtime(DATASET_FILE) if os.path.exists(DATASET_FILE) else 0
+    if storage.enabled():
+        try:
+            ga = (storage.dataset_meta() or {}).get('generatedAt')
+            ds_m = datetime.fromisoformat(ga).timestamp() if ga else 0
+        except Exception:
+            ds_m = 0
+    out = {}
+    for key, path in (('target', c.get('targetReport')), ('dp', c.get('distributorPerformance'))):
+        if path and os.path.exists(path):
+            m = os.path.getmtime(path)
+            out[key] = {'name': os.path.basename(path), 'modified': datetime.fromtimestamp(m).isoformat(timespec='seconds'),
+                        'sizeMB': round(os.path.getsize(path) / 1e6, 1), 'newerThanDataset': m > ds_m + 5}
+        else:
+            out[key] = None
+    out['anyNewer'] = any(v and v['newerThanDataset'] for v in (out['target'], out['dp']))
+    return out
+
+
+ALLOWED_UPLOAD_EXT = ('.csv', '.txt', '.xls', '.xlsx', '.xlsb',
+                      '.csv.gz', '.txt.gz', '.xls.gz', '.xlsx.gz', '.xlsb.gz')
+MAX_UPLOAD_BYTES = 400 * 1024 * 1024
+_PROC = {'running': False, 'stage': '', 'pct': 0, 'result': None, 'error': None, 'startedAt': None, 'warning': None}
+_PROC_LOCK = threading.Lock()
+
+
+def classify_report(name, head):
+    """'target' | 'dp' | None según el nombre del archivo o su encabezado (soporta .gz)."""
+    n = name.lower()
+    if 'target' in n or ('who' in n and 'close' in n):
+        return 'target'
+    if 'distributor' in n and 'performance' in n:
+        return 'dp'
+    raw = head
+    if isinstance(raw, (bytes, bytearray)) and raw[:2] == b'\x1f\x8b':
+        try:
+            raw = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(bytes(raw))
+        except Exception:
+            pass
+    h = raw.decode('utf-8', errors='ignore').lower() if isinstance(raw, (bytes, bytearray)) else str(raw).lower()
+    if 'frontlineenrolled' in h and 'distid' in h:
+        return 'target'
+    if 'distributor performance' in h or ('distid' in h and 'parameters' in h):
+        return 'dp'
+    return None
+
+
+def _month_of_target(path):
+    try:
+        mk, _ = processor.process_target_report(path)
+        return mk
+    except Exception:
+        return None
+
+
+def _before_process():
+    """Con MongoDB: baja los snapshots previos (para medir precisión real) antes de procesar."""
+    if storage.enabled():
+        import snapshots
+        storage.snapshots_down(snapshots.SNAP_DIR)
+
+
+def _after_process(result):
+    """Con MongoDB: guarda el dataset nuevo, los snapshots y borra los reportes subidos (ya no hacen falta)."""
+    global _uploads_sig
+    if not storage.enabled():
+        return
+    import snapshots
+    with open(DATASET_FILE, 'rb') as f:
+        raw = f.read()
+    storage.dataset_put(raw, {'generatedAt': result.get('generatedAt'), 'activeMonth': result.get('activeMonth'),
+                              'executionTimeSeconds': result.get('executionTimeSeconds'), 'stats': result.get('stats')})
+    storage.snapshots_up(snapshots.SNAP_DIR)
+    storage.uploads_clear()
+    _uploads_sig = None
+    for fn in os.listdir(UPLOADS_DIR):
+        try:
+            os.remove(os.path.join(UPLOADS_DIR, fn))
+        except OSError:
+            pass
+
+
+def _execute_process(target_f, dp_f, force=False, progress=None):
+    """Ejecuta la integración completa (compartido entre modo síncrono/Vercel y hilo en segundo plano)."""
+    global _cached_dataset_info
+    t0 = time.time()
+    _before_process()
+    prev = get_cached_dataset_info()
+    new_month = _month_of_target(target_f)
+    old_month = prev.get('activeMonth') if prev.get('exists') else None
+    if new_month and old_month and new_month < old_month and not force:
+        raise ValueError(f'El Target Report es de {new_month} y el dataset actual es de {old_month}. '
+                         f'Parece un archivo viejo; si es intencional, procésalo con "forzar".')
+    result = processor.run_integration(target_f, dp_f, progress=progress)
+    _cached_dataset_info = None
+    _after_process(result)
+    dp_last = (result.get('monthsTracked') or [None])[0]
+    warning = None
+    if dp_last and result.get('activeMonth'):
+        y, m = [int(x) for x in result['activeMonth'].split('-')]
+        exp = f'{y - 1}-12' if m == 1 else f'{y}-{m - 1:02d}'
+        if dp_last != exp:
+            warning = (f'El Distributor Performance llega hasta {dp_last} y el Target Report es de {result["activeMonth"]}: '
+                       f'lo esperado es {exp}. Revisa que ambos reportes sean del mismo corte.')
+    return result, round(time.time() - t0, 2), warning
+
+
+def _run_process_thread(target_f, dp_f, force):
+    def prog(stage, pct):
+        _PROC['stage'], _PROC['pct'] = stage, pct
+
+    try:
+        result, total_t, warning = _execute_process(target_f, dp_f, force=force, progress=prog)
+        _PROC.update({'result': {'activeMonth': result.get('activeMonth'), 'stats': result.get('stats'),
+                                 'seconds': round(total_t, 1), 'targetFile': os.path.basename(target_f),
+                                 'dpFile': os.path.basename(dp_f)},
+                      'warning': warning, 'error': None, 'pct': 100, 'stage': 'Listo'})
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        _PROC.update({'error': str(e), 'result': None, 'stage': 'Error'})
+    finally:
+        _PROC['running'] = False
+
+
+class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
+    
+    # Rutas públicas: solo la carcasa de la app (sin datos). Todo lo demás exige sesión o se niega.
+    PUBLIC_FILES = ('/', '/index.html')
+    PUBLIC_PREFIXES = ('/css/', '/js/', '/img/', '/data/geo/', '/templates/')
+    AUTH_FILES = ('/data/dataset.json', '/data/dataset.json.gz', '/api/dataset')
+    AUTH_OPEN_API = ('/api/auth/config', '/api/auth/google', '/api/auth/logout', '/api/auth/me')
+    ADMIN_API_PREFIXES = ('/api/upload', '/api/process', '/api/admin', '/api/email', '/api/contacts')
+
+    CSP = ("default-src 'self'; "
+           "script-src 'self' 'unsafe-inline' https://accounts.google.com https://cdn.sheetjs.com; "
+           "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com; "
+           "font-src 'self' data: https://fonts.gstatic.com; "
+           "img-src 'self' data: https://*.googleusercontent.com; "
+           "frame-src https://accounts.google.com; "
+           "connect-src 'self' https://accounts.google.com; "
+           "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
+
+    def end_headers(self):
+        # Siempre revalidar archivos estáticos: evita ver CSS/JS viejos tras una actualización
+        self.send_header('Cache-Control', 'no-store' if self.path.startswith(('/api/', '/data/')) else 'no-cache, must-revalidate')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('X-Frame-Options', 'DENY')
+        self.send_header('Referrer-Policy', 'same-origin')
+        self.send_header('Cross-Origin-Opener-Policy', 'same-origin-allow-popups')
+        self.send_header('Content-Security-Policy', self.CSP)
+        if auth.secure_cookie():
+            self.send_header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')
+        super().end_headers()
+
+    # ───── Autenticación / autorización ─────
+    def _user(self):
+        """Usuario de la sesión. Con el login desactivado (solo desarrollo) es un administrador local."""
+        if not auth.auth_enabled():
+            return {'email': 'local', 'name': 'Local', 'role': 'admin', 'open': True}
+        return auth.session_from_cookie_header(self.headers.get('Cookie'))
+
+    def _same_origin(self):
+        origin = self.headers.get('Origin')
+        if not origin:
+            return True
+        from urllib.parse import urlparse as _up
+        return (_up(origin).netloc or '').lower() == (self.headers.get('Host') or '').lower()
+
+    def _static_policy(self, path):
+        """'public' | 'auth' | 'deny' para una ruta que no es /api."""
+        norm = posixpath.normpath(unquote(path))
+        if '..' in norm.split('/') or '\\' in norm:
+            return 'deny'
+        if norm in self.PUBLIC_FILES or norm.startswith(self.PUBLIC_PREFIXES):
+            return 'public'
+        if norm in self.AUTH_FILES:
+            return 'auth'
+        return 'deny'
+
+    def _admin_ok(self):
+        """Operaciones de administración: rol admin con login; sin login, solo desde localhost."""
+        if auth.auth_enabled():
+            u = self._user()
+            return bool(u and u['role'] == 'admin')
+        return self._is_local_request()
+
+    def _gate(self, parsed, method):
+        """True si la petición puede continuar; si no, ya respondió."""
+        path = parsed.path
+        if method == 'POST' and not self._same_origin():
+            self.send_json({'error': 'forbidden', 'message': 'Origen no permitido.'}, status=403)
+            return False
+        if path.startswith('/api/'):
+            if path in self.AUTH_OPEN_API:
+                return True
+            user = self._user()
+            if not user:
+                self.send_json({'error': 'auth_required', 'message': 'Inicia sesión.'}, status=401)
+                return False
+            if path.startswith(self.ADMIN_API_PREFIXES) and not self._admin_ok():
+                self.send_json({'error': 'forbidden', 'message': 'Solo administradores.'}, status=403)
+                return False
+            return True
+        policy = self._static_policy(path)
+        if policy == 'deny':
+            self.send_json({'error': 'not_found'}, status=404)
+            return False
+        if policy == 'auth' and not self._user():
+            self.send_json({'error': 'auth_required', 'message': 'Inicia sesión.'}, status=401)
+            return False
+        return True
+
+    def _client_ip(self):
+        fwd = (self.headers.get('X-Forwarded-For') or '').split(',')[0].strip()
+        return fwd or (self.client_address[0] if self.client_address else 'unknown')
+
+    def _handle_auth_api(self, method, parsed):
+        path = parsed.path
+        if not path.startswith('/api/auth/') and not path.startswith('/api/admin/'):
+            return False
+        try:
+            if path == '/api/auth/config' and method == 'GET':
+                return self.send_json({'enabled': auth.auth_enabled(), 'clientId': auth.client_id() or None,
+                                       'chunkedUpload': storage.enabled(),
+                                       'serverless': bool(os.environ.get('VERCEL'))}) or True
+            if path == '/api/auth/me' and method == 'GET':
+                u = self._user()
+                if not u:
+                    return self.send_json({'error': 'auth_required'}, status=401) or True
+                return self.send_json({'email': u['email'], 'name': u['name'], 'role': u['role'], 'open': bool(u.get('open'))}) or True
+            if path == '/api/auth/google' and method == 'POST':
+                if not auth.LOGIN_LIMITER.allow(self._client_ip()):
+                    return self.send_json({'error': 'rate_limited', 'message': 'Demasiados intentos. Espera un minuto.'}, status=429) or True
+                body = json.loads(self._read_body(20_000) or '{}')
+                try:
+                    claims = auth.verify_google_id_token(str(body.get('credential') or ''))
+                except auth.AuthError as e:
+                    auth.audit('login_failed', ip=self._client_ip(), reason=str(e))
+                    return self.send_json({'error': 'invalid_token', 'message': str(e)}, status=401) or True
+                role = auth.role_of(claims['email'])
+                if not role:
+                    auth.audit('login_denied', email=claims['email'], ip=self._client_ip())
+                    return self.send_json({'error': 'not_authorized',
+                                           'message': f'{claims["email"]} no está autorizado. Pide acceso a un administrador.'}, status=403) or True
+                cookie = auth.cookie_header(auth.make_session(claims['email'], claims['name']))
+                auth.audit('login', email=claims['email'], role=role, ip=self._client_ip())
+                body_out = json.dumps({'email': claims['email'], 'name': claims['name'], 'role': role}, ensure_ascii=False).encode('utf-8')
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json; charset=utf-8')
+                self.send_header('Set-Cookie', cookie)
+                self.send_header('Content-Length', str(len(body_out)))
+                self.end_headers()
+                self.wfile.write(body_out)
+                return True
+            if path == '/api/auth/logout' and method == 'POST':
+                u = self._user()
+                if u:
+                    auth.audit('logout', email=u['email'])
+                body_out = b'{"ok":true}'
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Set-Cookie', auth.cookie_header('', max_age=0))
+                self.send_header('Content-Length', str(len(body_out)))
+                self.end_headers()
+                self.wfile.write(body_out)
+                return True
+            if path == '/api/admin/audit' and method == 'GET':
+                return self.send_json({'events': auth.read_audit(100)}) or True
+            if path == '/api/admin/users':
+                u = self._user()
+                if method == 'GET':
+                    return self.send_json({'users': auth.list_users(), 'me': u['email'], 'open': bool(u.get('open'))}) or True
+                if method == 'POST':
+                    body = json.loads(self._read_body(20_000) or '{}')
+                    action = body.get('action', 'set')
+                    if action == 'remove':
+                        auth.remove_user(body.get('email'), u['email'])
+                        auth.audit('user_removed', by=u['email'], email=str(body.get('email')).lower())
+                    else:
+                        auth.set_user(body.get('email'), body.get('role', 'viewer'), u['email'])
+                        auth.audit('user_set', by=u['email'], email=str(body.get('email')).lower(), role=body.get('role', 'viewer'))
+                    return self.send_json({'success': True, 'users': auth.list_users()}) or True
+        except ValueError as e:
+            return self.send_json({'success': False, 'error': str(e), 'message': str(e)}, status=400) or True
+        return self.send_json({'error': 'not_found'}, status=404) or True
+
+    def log_message(self, format, *args):
+        sys.stdout.write(f"[{self.log_date_time_string()}] {format % args}\n")
+        sys.stdout.flush()
+
+    def send_json(self, data, status=200):
+        body = json.dumps(data, ensure_ascii=False).encode('utf-8')
+        self.send_response(status)
+        self.send_header('Content-Type', 'application/json; charset=utf-8')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_OPTIONS(self):
+        # Sin CORS: la app y la API comparten origen.
+        self.send_response(204)
+        self.end_headers()
+
+    def _is_local_request(self):
+        """Solo localhost: cliente loopback, Host de loopback y Origin (si existe) del mismo host."""
+        from urllib.parse import urlparse as _up
+        ip = self.client_address[0]
+        if ip not in ('127.0.0.1', '::1', '::ffff:127.0.0.1'):
+            return False
+        host = (self.headers.get('Host') or '').rsplit(':', 1)[0].strip('[]').lower()
+        if host not in ('localhost', '127.0.0.1', '::1'):
+            return False
+        origin = self.headers.get('Origin')
+        if origin:
+            oh = (_up(origin).hostname or '').lower()
+            if oh not in ('localhost', '127.0.0.1', '::1'):
+                return False
+        return True
+
+    def _read_body(self, max_bytes=6_000_000):
+        n = int(self.headers.get('Content-Length') or 0)
+        if n > max_bytes:
+            raise ValueError('Cuerpo demasiado grande')
+        return self.rfile.read(n).decode('utf-8', errors='replace') if n else ''
+
+    def _handle_email_api(self, method, parsed):
+        """/api/email/* y /api/contacts: devuelve True si manejó la ruta."""
+        path = parsed.path
+        if not (path.startswith('/api/email/') or path.startswith('/api/contacts')):
+            return False
+        if not self._is_local_request():
+            self.send_json({'error': 'forbidden', 'message': 'Solo disponible desde localhost.'}, status=403)
+            return True
+        q = parse_qs(parsed.query)
+        try:
+            if method == 'GET':
+                if path == '/api/email/status':
+                    cfg = mailer.load_config()
+                    smtp = cfg['smtp']
+                    contacts = mailer.load_contacts()
+                    return self.send_json({
+                        'kinds': mailer.KINDS,
+                        'liveSendEnabled': cfg['liveSendEnabled'],
+                        'smtpConfigured': bool(smtp.get('host') and smtp.get('username') and os.environ.get(smtp.get('passwordEnv') or 'FOURLIFE_SMTP_PASSWORD')),
+                        'passwordEnv': smtp.get('passwordEnv'),
+                        'contacts': {'total': len(contacts), 'withEmail': sum(1 for c in contacts.values() if c['email']),
+                                     'optout': sum(1 for c in contacts.values() if c['optout'])},
+                        'config': {k: cfg[k] for k in ('smtp', 'from', 'replyTo', 'unsubscribeEmail', 'liveSendEnabled',
+                                                        'showProbabilityToAffiliate', 'limits', 'segments', 'schedule')},
+                        'configError': cfg.get('_error'),
+                        'sentToday': mailer._sent_today(mailer.read_log(0)),
+                    }) or True
+                if path == '/api/email/plan':
+                    kind = (q.get('kind') or ['avance'])[0]
+                    plan = mailer.build_plan(kind)
+                    return self.send_json({'kind': kind, 'summary': mailer.plan_summary(plan),
+                                           'items': mailer.public_plan(plan)}) or True
+                if path == '/api/email/preview':
+                    kind = (q.get('kind') or ['avance'])[0]
+                    subject, html_body, text = mailer.render_preview(kind, (q.get('id') or [''])[0])
+                    return self.send_json({'subject': subject, 'html': html_body, 'text': text}) or True
+                if path == '/api/email/log':
+                    return self.send_json({'items': list(reversed(mailer.read_log(150)))}) or True
+                if path == '/api/contacts/template':
+                    return self.send_json({'csv': 'id,email,optout\n5959517,afiliado@ejemplo.com,\n'}) or True
+            elif method == 'POST':
+                raw = self._read_body()
+                if path == '/api/contacts':
+                    return self.send_json({'success': True, **mailer.import_contacts_csv(raw)}) or True
+                body = json.loads(raw) if raw.strip() else {}
+                if path == '/api/email/config':
+                    cfg = mailer.save_config(body)
+                    return self.send_json({'success': True, 'liveSendEnabled': cfg['liveSendEnabled']}) or True
+                if path == '/api/email/test-smtp':
+                    mailer.test_smtp()
+                    return self.send_json({'success': True, 'message': 'Conexión y login SMTP correctos.'}) or True
+                if path == '/api/email/optout':
+                    mailer.set_optout(body.get('id'), body.get('value', True))
+                    return self.send_json({'success': True}) or True
+                if path == '/api/email/send':
+                    res = mailer.send_campaign(body.get('kind', 'avance'), live=bool(body.get('live')),
+                                               only_ids=body.get('ids'), limit=body.get('limit'))
+                    return self.send_json({'success': True, **res}) or True
+        except PermissionError as e:
+            self.send_json({'success': False, 'error': str(e)}, status=403)
+            return True
+        except Exception as e:
+            self.send_json({'success': False, 'error': str(e)}, status=400)
+            return True
+        self.send_json({'error': 'not_found'}, status=404)
+        return True
+
+    def _handle_chunk_upload(self, parsed):
+        """Subida por partes (≤ 3,5 MB cada una) hacia MongoDB: evita el límite de cuerpo de las funciones serverless.
+        Parámetros: name, idx (0..total-1), total, size (bytes del archivo completo)."""
+        q = parse_qs(parsed.query)
+        try:
+            raw_name = os.path.basename((q.get('name') or [''])[0])
+            name = ''.join(ch for ch in raw_name if ch.isalnum() or ch in ' ._-()')
+            idx, total, size = int((q.get('idx') or ['0'])[0]), int((q.get('total') or ['1'])[0]), int((q.get('size') or ['0'])[0])
+        except ValueError:
+            return self.send_json({'error': 'bad_params', 'message': 'Parámetros inválidos.'}, status=400)
+        if not name or not name.lower().endswith(ALLOWED_UPLOAD_EXT):
+            return self.send_json({'error': 'bad_name', 'message': 'Solo .csv, .txt, .xls, .xlsx, .xlsb (o .gz).'}, status=400)
+        if not (1 <= total <= 160) or not (0 <= idx < total) or size <= 0 or size > MAX_UPLOAD_BYTES:
+            return self.send_json({'error': 'bad_size', 'message': 'Archivo vacío o demasiado grande (máx. 400 MB).'}, status=400)
+        n = int(self.headers.get('Content-Length') or 0)
+        if n <= 0 or n > 4 * 1024 * 1024:
+            return self.send_json({'error': 'bad_chunk', 'message': 'Parte vacía o mayor a 4 MB.'}, status=400)
+        data = self.rfile.read(n)
+        try:
+            if idx == 0:
+                kind = classify_report(name, data[:8192])
+                if not kind:
+                    return self.send_json({'error': 'unknown_report', 'message':
+                                           f'No reconozco "{name}" como Target Report ni Distributor Performance.'}, status=400)
+                storage.upload_start(name, kind, total, size)
+            res = storage.upload_part(name, idx, data)
+        except ValueError as e:
+            return self.send_json({'error': 'bad_chunk', 'message': str(e)}, status=400)
+        if res['complete']:
+            return self.send_json({'saved': name, 'kind': res['kind'], 'sizeMB': round(size / 1e6, 1), 'complete': True})
+        return self.send_json({'partial': True, 'got': res['got'], 'total': res['total']})
+
+    def do_HEAD(self):
+        parsed = urlparse(self.path)
+        if not self._gate(parsed, 'HEAD'):
+            return
+        return super().do_HEAD()
+
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        if not self._gate(parsed, 'GET'):
+            return
+        if self._handle_auth_api('GET', parsed):
+            return
+        if self._handle_email_api('GET', parsed):
+            return
+        
+        # Endpoint de estado del dataset y archivos detectados
+        if parsed.path == '/api/status':
+            candidates = find_candidate_files()
+            dataset_info = get_cached_dataset_info()
+            if not self._admin_ok():
+                return self.send_json({'serverStatus': 'running', 'dataset': dataset_info,
+                                       'detectedFiles': {'targetReport': None, 'distributorPerformance': None},
+                                       'detectedInfo': {}, 'process': {}})
+
+            return self.send_json({
+                'serverStatus': 'running',
+                'port': 8765,
+                'dataset': dataset_info,
+                'detectedFiles': candidates,
+                'detectedInfo': describe_candidates(candidates),
+                'process': dict(_PROC),
+            })
+
+        if parsed.path == '/api/process/status':
+            return self.send_json(dict(_PROC))
+
+        # Con MongoDB el dataset vive en la base (no en disco)
+        if storage.enabled() and parsed.path in ('/data/dataset.json', '/api/dataset'):
+            try:
+                gz = storage.dataset_gz()
+            except Exception as e:
+                return self.send_json({'error': 'storage_error', 'message': str(e)}, status=503)
+            if gz is None:
+                return self.send_json({'error': 'dataset_not_found', 'message': 'Dataset aún no procesado.'}, status=404)
+            if 'gzip' in (self.headers.get('Accept-Encoding') or ''):
+                body, enc = gz, 'gzip'
+            else:
+                import gzip as _gz
+                body, enc = _gz.decompress(gz), None
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json; charset=utf-8')
+            if enc:
+                self.send_header('Content-Encoding', enc)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+
+        # Servir dataset optimizado
+        if parsed.path == '/api/dataset':
+            if os.path.exists(DATASET_FILE):
+                self.path = '/data/dataset.json'
+            else:
+                return self.send_json({'error': 'dataset_not_found', 'message': 'Dataset aún no procesado.'}, status=404)
+
+        # Dataset comprimido si el navegador lo acepta y el .gz está al día
+        if parsed.path == '/data/dataset.json' and 'gzip' in (self.headers.get('Accept-Encoding') or ''):
+            gz = DATASET_FILE + '.gz'
+            if os.path.exists(gz) and os.path.getmtime(gz) >= os.path.getmtime(DATASET_FILE) - 5:
+                with open(gz, 'rb') as f:
+                    body = f.read()
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json; charset=utf-8')
+                self.send_header('Content-Encoding', 'gzip')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+
+        # Archivos estáticos normales
+        return super().do_GET()
+
+    def do_POST(self):
+        parsed = urlparse(self.path)
+        if not self._gate(parsed, 'POST'):
+            return
+        if self._handle_auth_api('POST', parsed):
+            return
+        if self._handle_email_api('POST', parsed):
+            return
+        _u = self._user() or {}
+        if parsed.path == '/api/upload':
+            auth.audit('upload', by=_u.get('email'), name=(parse_qs(parsed.query).get('name') or [''])[0][:120])
+        if parsed.path == '/api/process':
+            auth.audit('process', by=_u.get('email'))
+
+        if parsed.path == '/api/upload' and storage.enabled():
+            return self._handle_chunk_upload(parsed)
+
+        if parsed.path == '/api/upload':
+            q = parse_qs(parsed.query)
+            raw_name = os.path.basename((q.get('name') or [''])[0])
+            name = ''.join(ch for ch in raw_name if ch.isalnum() or ch in ' ._-()')
+            if not name or not name.lower().endswith(ALLOWED_UPLOAD_EXT):
+                return self.send_json({'error': 'bad_name', 'message': 'Solo .csv, .txt, .xls, .xlsx, .xlsb (o .gz).'}, status=400)
+            n = int(self.headers.get('Content-Length') or 0)
+            if n <= 0 or n > MAX_UPLOAD_BYTES:
+                return self.send_json({'error': 'bad_size', 'message': 'Archivo vacío o demasiado grande (máx. 400 MB).'}, status=400)
+            os.makedirs(UPLOADS_DIR, exist_ok=True)
+            tmp = os.path.join(UPLOADS_DIR, '.incoming_' + name)
+            head, left = b'', n
+            with open(tmp, 'wb') as f:
+                while left > 0:
+                    chunk = self.rfile.read(min(1 << 20, left))
+                    if not chunk:
+                        break
+                    if not head:
+                        head = chunk[:8192]
+                    f.write(chunk)
+                    left -= len(chunk)
+            if left > 0:
+                os.remove(tmp)
+                return self.send_json({'error': 'truncated', 'message': 'La subida se interrumpió.'}, status=400)
+            kind = classify_report(name, head)
+            if not kind:
+                os.remove(tmp)
+                return self.send_json({'error': 'unknown_report', 'message':
+                                       f'No reconozco "{name}" como Target Report ni Distributor Performance.'}, status=400)
+            os.replace(tmp, os.path.join(UPLOADS_DIR, name))
+            return self.send_json({'saved': name, 'kind': kind, 'sizeMB': round(n / 1e6, 1)})
+
+        if parsed.path == '/api/process' and (parse_qs(parsed.query).get('async') or ['0'])[0] == '1':
+            candidates = find_candidate_files()
+            target_f, dp_f = candidates['targetReport'], candidates['distributorPerformance']
+            if not target_f or not dp_f:
+                return self.send_json({'started': False, 'message': 'No se encontraron ambos archivos (Target Report y Distributor Performance).',
+                                       'detected': candidates}, status=400)
+            with _PROC_LOCK:
+                if _PROC['running']:
+                    return self.send_json({'started': False, 'running': True, 'message': 'Ya hay un procesamiento en curso.'}, status=409)
+                _PROC.update({'running': True, 'stage': 'Iniciando', 'pct': 1, 'result': None, 'error': None,
+                              'warning': None, 'startedAt': time.time()})
+            force = (parse_qs(parsed.query).get('force') or ['0'])[0] == '1'
+            threading.Thread(target=_run_process_thread, args=(target_f, dp_f, force), daemon=True).start()
+            return self.send_json({'started': True}, status=202)
+
+        # Endpoint para procesar los archivos detectados (modo síncrono: usado también en Vercel serverless)
+        if parsed.path == '/api/process':
+            try:
+                candidates = find_candidate_files()
+                target_f = candidates['targetReport']
+                dp_f = candidates['distributorPerformance']
+
+                if not target_f or not dp_f:
+                    return self.send_json({
+                        'success': False,
+                        'message': 'No se encontraron ambos archivos (Target Report y Distributor Performance).',
+                        'detected': candidates
+                    }, status=400)
+
+                force = (parse_qs(parsed.query).get('force') or ['0'])[0] == '1'
+                result, total_t, warning = _execute_process(target_f, dp_f, force=force)
+
+                return self.send_json({
+                    'success': True,
+                    'executionTimeSeconds': total_t,
+                    'seconds': round(total_t, 1),
+                    'activeMonth': result.get('activeMonth'),
+                    'stats': result.get('stats'),
+                    'targetFile': os.path.basename(target_f),
+                    'dpFile': os.path.basename(dp_f),
+                    'warning': warning,
+                    'message': f'¡Procesado con éxito en {total_t} segundos!'
+                })
+            except Exception as e:
+                import traceback
+                traceback.print_exc()
+                return self.send_json({
+                    'success': False,
+                    'error': str(e),
+                    'message': str(e)
+                }, status=500)
+
+        return self.send_json({'error': 'not_found'}, status=404)
+
+STATE_FILE = os.path.join(DATA_DIR, 'scheduler_state.json')
+
+
+def _scheduler_loop():
+    """Revisa cada 30 s si toca ejecutar la rutina programada (config/email_config.json -> schedule)."""
+    while True:
+        try:
+            cfg = mailer.load_config()
+            sch = cfg.get('schedule', {})
+            now = datetime.now()
+            if sch.get('enabled') and now.strftime('%H:%M') == sch.get('time', '09:00') \
+                    and now.day in sch.get('daysOfMonth', []):
+                state = {}
+                if os.path.exists(STATE_FILE):
+                    with open(STATE_FILE, 'r', encoding='utf-8') as f:
+                        state = json.load(f)
+                today = now.strftime('%Y-%m-%d')
+                if state.get('lastRun') != today:
+                    with open(STATE_FILE, 'w', encoding='utf-8') as f:
+                        json.dump({'lastRun': today}, f)
+                    run_scheduled_job(cfg)
+        except Exception as e:
+            print(f"[scheduler] error: {e}")
+        time.sleep(30)
+
+
+def run_scheduled_job(cfg=None):
+    """Procesa los reportes nuevos (opcional) y ejecuta las campañas configuradas."""
+    cfg = cfg or mailer.load_config()
+    sch = cfg.get('schedule', {})
+    if sch.get('processImportFirst', True):
+        c = find_candidate_files()
+        if c['targetReport'] and c['distributorPerformance']:
+            newest = max(os.path.getmtime(c['targetReport']), os.path.getmtime(c['distributorPerformance']))
+            if not os.path.exists(DATASET_FILE) or newest > os.path.getmtime(DATASET_FILE):
+                print('[scheduler] reportes nuevos detectados: procesando...')
+                processor.run_integration(c['targetReport'], c['distributorPerformance'])
+    live = bool(cfg.get('liveSendEnabled'))
+    for kind in sch.get('kinds', []):
+        try:
+            res = mailer.send_campaign(kind, live=live)
+            print(f"[scheduler] {kind}: {res}")
+        except Exception as e:
+            print(f"[scheduler] {kind} falló: {e}")
+
+
+class DualStackServer(http.server.ThreadingHTTPServer):
+    address_family = socket.AF_INET6 if socket.has_dualstack_ipv6() else socket.AF_INET
+    allow_reuse_address = True
+    def server_bind(self):
+        if self.address_family == socket.AF_INET6:
+            try:
+                self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+            except Exception:
+                pass
+        super().server_bind()
+
+if __name__ == '__main__':
+    threading.Thread(target=_scheduler_loop, daemon=True).start()
+    port = 8765
+    print(f"🚀 Iniciando 4Life Intelligence Server en puerto {port}...")
+    if auth.auth_enabled():
+        print("🔐 Login con Google ACTIVO" + ("" if auth.client_id() else " — pero falta GOOGLE_CLIENT_ID: nadie podrá entrar hasta configurarlo"))
+    else:
+        print("⚠️  Login DESACTIVADO (modo local sin GOOGLE_CLIENT_ID). No expongas este servidor fuera de tu equipo.")
+    bind_addr = '::' if socket.has_dualstack_ipv6() else ''
+    try:
+        with DualStackServer((bind_addr, port), IntelligenceHubHandler) as httpd:
+            print(f"✅ Servidor activo en http://localhost:{port}/ y http://127.0.0.1:{port}/")
+            httpd.serve_forever()
+    except Exception as e:
+        print(f"⚠️ Fallback IPv4: {e}")
+        with http.server.ThreadingHTTPServer(('0.0.0.0', port), IntelligenceHubHandler) as httpd:
+            print(f"✅ Servidor activo en http://localhost:{port}/ (IPv4)")
+            httpd.serve_forever()

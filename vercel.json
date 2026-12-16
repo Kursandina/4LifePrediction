@@ -1,0 +1,35 @@
+{
+  "version": 2,
+  "functions": {
+    "api/index.py": {
+      "maxDuration": 60,
+      "memory": 1024
+    }
+  },
+  "headers": [
+    {
+      "source": "/(.*)",
+      "headers": [
+        { "key": "X-Content-Type-Options", "value": "nosniff" },
+        { "key": "X-Frame-Options", "value": "DENY" },
+        { "key": "Referrer-Policy", "value": "same-origin" },
+        { "key": "Cross-Origin-Opener-Policy", "value": "same-origin-allow-popups" }
+      ]
+    },
+    {
+      "source": "/(css|js)/(.*)",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-cache, must-revalidate" }
+      ]
+    }
+  ],
+  "rewrites": [
+    { "source": "/api/(.*)", "destination": "/api/index.py" },
+    { "source": "/data/dataset.json", "destination": "/api/index.py" },
+    { "source": "/data/dataset.json.gz", "destination": "/api/index.py" },
+    { "source": "/config/(.*)", "destination": "/api/index.py" },
+    { "source": "/import/(.*)", "destination": "/api/index.py" },
+    { "source": "/(.*)\\.py", "destination": "/api/index.py" },
+    { "source": "/(README\\.md|requirements\\.txt|verify\\.js)", "destination": "/api/index.py" }
+  ]
+}

@@ -1,0 +1,56 @@
+{
+  "smtp": {
+    "host": "smtp.gmail.com",
+    "port": 587,
+    "security": "starttls",
+    "username": "",
+    "passwordEnv": "FOURLIFE_SMTP_PASSWORD"
+  },
+  "from": {
+    "name": "Equipo 4Life Predict",
+    "email": ""
+  },
+  "replyTo": "",
+  "unsubscribeEmail": "",
+  "liveSendEnabled": false,
+  "showProbabilityToAffiliate": true,
+  "limits": {
+    "maxPerRun": 50,
+    "maxPerDay": 200,
+    "secondsBetween": 2,
+    "cooldownDays": 7
+  },
+  "segments": {
+    "avance": {
+      "minProbability3m": 40,
+      "includeBelowHighRank": false
+    },
+    "cierre_mes": {
+      "maxDaysLeft": 7,
+      "minProbability3m": 20
+    },
+    "retencion": {
+      "minPreviousVP": 100,
+      "dropBelowVP": 80
+    },
+    "bono_constructor": {},
+    "digest_matriculador": {
+      "minProbability3m": 25,
+      "minTeamSize": 1
+    }
+  },
+  "schedule": {
+    "enabled": false,
+    "time": "09:00",
+    "daysOfMonth": [
+      20,
+      25,
+      28
+    ],
+    "kinds": [
+      "avance",
+      "cierre_mes"
+    ],
+    "processImportFirst": true
+  }
+}
