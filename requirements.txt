@@ -2,3 +2,4 @@ xlrd>=2.0
 pyxlsb>=1.0
 numpy>=1.26   # solo para ENTRENAR el modelo (el pronóstico no lo necesita)
 pymongo[srv]>=4.6  # driver MongoDB Atlas + soporte mongodb+srv:// (dnspython)
+certifi>=2024.2.2  # certificados TLS actualizados para Atlas en Python 3.12+

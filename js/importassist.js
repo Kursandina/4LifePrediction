@@ -104,6 +104,7 @@ async function iaProcess(force, host) {
           <button class="btn btn-secondary btn-sm" onclick="navigateTo('today')">✅ ${iaL('Qué hacer hoy', 'Today')}</button></div></div>`, warning ? 'warn' : 'ok');
     if (btn) { btn.disabled = false; btn.innerHTML = `⚡ ${iaL('Procesar de nuevo', 'Process again')}`; }
     renderSidebar(); renderHeader();
+    if (typeof pollServerStatus === 'function') pollServerStatus();
     if (typeof showToast === 'function') showToast(iaL('Datos actualizados', 'Data updated'), 'success');
     return true;
   } catch (e) {
@@ -193,7 +194,15 @@ async function iaUploadFiles(fileList, host) {
     }
   }
   IA.status = null;
-  if (got.target && got.dp) {
+  let hasBoth = Boolean(got.target && got.dp);
+  if (!hasBoth) {
+    try {
+      const st = await iaFetchStatus();
+      const df = (st && st.detectedFiles) || {};
+      if (df.targetReport && df.distributorPerformance) hasBoth = true;
+    } catch (e) { /* seguir con el mensaje parcial */ }
+  }
+  if (hasBoth) {
     await iaProcess(false, host);
   } else {
     const have = got.target ? 'Target Report' : 'Distributor Performance';
@@ -201,6 +210,7 @@ async function iaUploadFiles(fileList, host) {
     iaPaint(host, `✅ ${iaL('Recibí el', 'Received')} <strong>${have}</strong>. ${iaL('Falta el', 'Still missing the')} <strong>${miss}</strong> ${iaL('del mismo corte; súbelo y se procesa solo.', 'from the same cut; upload it and it will process automatically.')}
       <button class="btn btn-secondary btn-sm" style="margin-left:8px;" onclick="iaProcess(false,'${host}')">${iaL('Procesar con el último que haya', 'Process with latest available')}</button>`, 'warn');
   }
+  if (typeof pollServerStatus === 'function') pollServerStatus();
   iaInject();
 }
 

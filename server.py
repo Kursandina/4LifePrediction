@@ -38,45 +38,56 @@ _uploads_sig = None
 
 
 def _sync_uploads_from_storage():
-    """Con MongoDB, los reportes subidos viven en la base: se arman en disco temporal solo si cambiaron."""
+    """Con MongoDB, los reportes subidos viven en la base: se arman en disco temporal si faltan o cambiaron."""
     global _uploads_sig
+    by_kind = {'target': [], 'dp': []}
     if not storage.enabled():
-        return
+        return by_kind
     try:
-        sig = tuple(sorted((u['name'], u['size']) for u in storage.uploads_complete()))
-        if sig != _uploads_sig:
+        completed = storage.uploads_complete()
+        sig = tuple(sorted((u['name'], u['size']) for u in completed))
+        missing = any(not os.path.exists(os.path.join(UPLOADS_DIR, u['name'])) for u in completed)
+        if sig != _uploads_sig or missing:
             storage.uploads_materialize(UPLOADS_DIR)
             _uploads_sig = sig
+        for u in completed:
+            p = os.path.join(UPLOADS_DIR, u['name'])
+            if os.path.exists(p) and u.get('kind') in by_kind:
+                by_kind[u['kind']].append(p)
     except Exception as e:
         print(f'[storage] no se pudieron preparar los reportes subidos: {e}')
+    return by_kind
 
 
 def find_candidate_files():
-    """Busca automáticamente los archivos más recientes en Desktop, Downloads y data/uploads."""
+    """Busca automáticamente los archivos más recientes en MongoDB, import/, data/uploads/, Desktop y Downloads."""
     import glob
-    _sync_uploads_from_storage()
+    storage_by_kind = _sync_uploads_from_storage()
     search_dirs = [
         os.path.join(BASE_DIR, 'import'),  # Carpeta prioritaria mensual
         UPLOADS_DIR,
-        os.path.expanduser(r'~\Downloads'),
-        os.path.expanduser(r'~\Desktop'),
     ]
-    
-    target_candidates = []
-    dp_candidates = []
-    
+    if not os.environ.get('VERCEL'):
+        search_dirs.extend([
+            os.path.expanduser(r'~\Downloads'),
+            os.path.expanduser(r'~\Desktop'),
+        ])
+
+    target_candidates = list(storage_by_kind.get('target') or [])
+    dp_candidates = list(storage_by_kind.get('dp') or [])
+
     for sdir in search_dirs:
         if not os.path.exists(sdir):
             continue
         # Target Report
         for pattern in ['*Target*.xls*', '*Target*.csv*', '*Who*is*Close*.xls*', '*Who*is*Close*.csv*']:
             for p in glob.glob(os.path.join(sdir, pattern)):
-                if not os.path.basename(p).startswith('~$'):
+                if not os.path.basename(p).startswith('~$') and p not in target_candidates:
                     target_candidates.append(p)
         # Distributor Performance
         for pattern in ['*Distributor*Performance*.csv*', '*Distributor*Performance*.txt*', '*Distributor*Performance*.xls*']:
             for p in glob.glob(os.path.join(sdir, pattern)):
-                if not os.path.basename(p).startswith('~$'):
+                if not os.path.basename(p).startswith('~$') and p not in dp_candidates:
                     dp_candidates.append(p)
 
     target_candidates.sort(key=lambda x: os.path.getmtime(x), reverse=True)
@@ -623,6 +634,8 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
             return self.send_json({
                 'serverStatus': 'running',
                 'port': 8765,
+                'serverless': bool(os.environ.get('VERCEL')),
+                'storageEnabled': storage.enabled(),
                 'dataset': dataset_info,
                 'detectedFiles': candidates,
                 'detectedInfo': describe_candidates(candidates),

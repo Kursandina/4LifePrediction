@@ -706,6 +706,33 @@ class VercelSetupTests(unittest.TestCase):
         self.assertEqual(p2.path, '/api/upload')
         self.assertIn('name=Target.xls.gz', p2.query)
 
+        # Verificar que find_candidate_files detecta archivos subidos en MongoDB por su `kind` aunque el nombre no diga Target/Performance
+        import tempfile, os, storage
+        orig_u, orig_sig = server.UPLOADS_DIR, server._uploads_sig
+        orig_enabled, orig_comp, orig_mat = storage.enabled, storage.uploads_complete, storage.uploads_materialize
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                server.UPLOADS_DIR = tmp
+                server._uploads_sig = None
+                t_file = os.path.join(tmp, 'archivo_1.xls.gz')
+                d_file = os.path.join(tmp, 'archivo_2.xlsb.gz')
+                with open(t_file, 'wb') as ft:
+                    ft.write(b't')
+                with open(d_file, 'wb') as fd:
+                    fd.write(b'd')
+                storage.enabled = lambda: True
+                storage.uploads_complete = lambda: [
+                    {'name': 'archivo_1.xls.gz', 'kind': 'target', 'size': 1},
+                    {'name': 'archivo_2.xlsb.gz', 'kind': 'dp', 'size': 1},
+                ]
+                storage.uploads_materialize = lambda d: None
+                res = server.find_candidate_files()
+                self.assertEqual(res['targetReport'], t_file)
+                self.assertEqual(res['distributorPerformance'], d_file)
+        finally:
+            server.UPLOADS_DIR, server._uploads_sig = orig_u, orig_sig
+            storage.enabled, storage.uploads_complete, storage.uploads_materialize = orig_enabled, orig_comp, orig_mat
+
 
 class CompactDatasetAndGzTests(unittest.TestCase):
     def test_pack_hydrate_roundtrip_preserves_fields(self):

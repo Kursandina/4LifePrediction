@@ -1994,8 +1994,8 @@ function renderImportPage() {
           </p>
 
           <div id="serverDetectedBox" style="padding:10px 14px; background:var(--bg-card); border:1px solid var(--border); border-radius:var(--radius-md); font-size:0.82rem; margin-bottom:14px;">
-            <div style="color:var(--text-muted); font-size:0.75rem; font-weight:600; margin-bottom:4px;">
-              📁 ${es ? 'ARCHIVOS DETECTADOS EN TU EQUIPO:' : 'FILES DETECTED ON YOUR MACHINE:'}
+            <div id="serverDetectedLabel" style="color:var(--text-muted); font-size:0.75rem; font-weight:600; margin-bottom:4px;">
+              📁 ${es ? 'ARCHIVOS DETECTADOS EN EL SERVIDOR:' : 'FILES DETECTED ON SERVER:'}
             </div>
             <div id="detectedTargetName" style="color:var(--accent); font-weight:600; margin-bottom:2px;">
               🎯 Target Report: <span style="font-weight:400; color:var(--text-secondary);">${es ? 'Buscando...' : 'Searching...'}</span>
@@ -2003,6 +2003,7 @@ function renderImportPage() {
             <div id="detectedDPName" style="color:var(--primary); font-weight:600;">
               📊 Distributor Performance: <span style="font-weight:400; color:var(--text-secondary);">${es ? 'Buscando...' : 'Searching...'}</span>
             </div>
+            <div id="detectedDatasetInfo" style="margin-top:6px; font-size:0.76rem; color:var(--text-muted);"></div>
           </div>
         </div>
 
@@ -2140,6 +2141,8 @@ function renderImportPage() {
 async function pollServerStatus() {
   const targetBox = document.getElementById('detectedTargetName');
   const dpBox = document.getElementById('detectedDPName');
+  const dsBox = document.getElementById('detectedDatasetInfo');
+  const hdrLabel = document.getElementById('serverDetectedLabel');
   const btn = document.getElementById('btnProcessServer');
   const es = AppState.currentLang === 'es';
 
@@ -2148,13 +2151,23 @@ async function pollServerStatus() {
     if (!res.ok) return;
     const data = await res.json();
     const files = data.detectedFiles || {};
+    const remote = Boolean(data.serverless || data.storageEnabled);
+
+    if (hdrLabel) {
+      hdrLabel.textContent = remote
+        ? (es ? '☁️ ARCHIVOS CARGADOS EN EL SERVIDOR (LISTOS PARA PROCESAR):' : '☁️ UPLOADED FILES ON SERVER:')
+        : (es ? '📁 ARCHIVOS DETECTADOS EN TU EQUIPO / SERVIDOR:' : '📁 FILES DETECTED ON MACHINE / SERVER:');
+    }
 
     if (targetBox) {
       if (files.targetReport) {
         const fname = files.targetReport.split(/[\\/]/).pop();
         targetBox.innerHTML = `🎯 Target Report: <span style="font-weight:700; color:var(--success);">✅ ${fname}</span>`;
       } else {
-        targetBox.innerHTML = `🎯 Target Report: <span style="color:var(--danger); font-weight:600;">⚠️ ${es ? 'No encontrado en Descargas' : 'Not found in Downloads'}</span>`;
+        const miss = remote
+          ? (es ? 'Pendiente de subir (arrástralo en el recuadro de abajo)' : 'Pending upload below')
+          : (es ? 'No encontrado en Descargas' : 'Not found in Downloads');
+        targetBox.innerHTML = `🎯 Target Report: <span style="color:var(--amber, #d97706); font-weight:600;">⏳ ${miss}</span>`;
       }
     }
 
@@ -2163,7 +2176,20 @@ async function pollServerStatus() {
         const fname = files.distributorPerformance.split(/[\\/]/).pop();
         dpBox.innerHTML = `📊 Distributor Performance: <span style="font-weight:700; color:var(--success);">✅ ${fname}</span>`;
       } else {
-        dpBox.innerHTML = `📊 Distributor Performance: <span style="color:var(--danger); font-weight:600;">⚠️ ${es ? 'No encontrado en Escritorio' : 'Not found in Desktop'}</span>`;
+        const miss = remote
+          ? (es ? 'Pendiente de subir (arrástralo en el recuadro de abajo)' : 'Pending upload below')
+          : (es ? 'No encontrado en Escritorio' : 'Not found in Desktop');
+        dpBox.innerHTML = `📊 Distributor Performance: <span style="color:var(--amber, #d97706); font-weight:600;">⏳ ${miss}</span>`;
+      }
+    }
+
+    if (dsBox) {
+      const ds = data.dataset || {};
+      if (ds.exists && ds.activeMonth) {
+        const totalP = ds.stats && ds.stats.activeFilteredAffiliates ? Number(ds.stats.activeFilteredAffiliates).toLocaleString('es-CO') : '';
+        dsBox.innerHTML = `📦 ${es ? 'Dataset ya guardado en el servidor' : 'Dataset already saved on server'}: <strong style="color:var(--success);">${ds.activeMonth}</strong>${totalP ? ` · ${totalP} ${es ? 'personas' : 'people'}` : ''}`;
+      } else {
+        dsBox.textContent = es ? '📦 Aún no hay dataset guardado en el servidor: sube ambos reportes abajo.' : '📦 No saved dataset yet: upload both reports below.';
       }
     }
 
@@ -2172,7 +2198,9 @@ async function pollServerStatus() {
       btn.disabled = !ready;
       if (!ready) {
         btn.style.opacity = '0.6';
-        btn.title = es ? 'Coloca los dos archivos en Descargas o Escritorio' : 'Place both files in Downloads or Desktop';
+        btn.title = remote
+          ? (es ? 'Sube primero los dos archivos abajo' : 'Upload both files below first')
+          : (es ? 'Coloca los dos archivos en Descargas o Escritorio' : 'Place both files in Downloads or Desktop');
       } else {
         btn.style.opacity = '1';
         btn.title = '';

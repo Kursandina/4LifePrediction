@@ -65,7 +65,14 @@ def db():
                 _client = mongomock.MongoClient()
             else:
                 import pymongo
-                _client = pymongo.MongoClient(uri, serverSelectionTimeoutMS=8000, appname='4life-predict')
+                kw = {'serverSelectionTimeoutMS': 8000, 'appname': '4life-predict'}
+                if uri.startswith('mongodb+srv://') or 'tls=true' in uri.lower() or 'ssl=true' in uri.lower():
+                    try:
+                        import certifi
+                        kw['tlsCAFile'] = certifi.where()
+                    except ImportError:
+                        pass
+                _client = pymongo.MongoClient(uri, **kw)
             _db = _client[os.environ.get('MONGODB_DB', 'fourlife')]
     return _db
 
