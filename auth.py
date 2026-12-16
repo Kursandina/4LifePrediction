@@ -57,7 +57,7 @@ def auth_enabled():
 
 
 def secure_cookie():
-    return os.environ.get('FOURLIFE_SECURE_COOKIE') == '1'
+    return os.environ.get('FOURLIFE_SECURE_COOKIE') == '1' or bool(os.environ.get('VERCEL'))
 
 
 def admin_emails():
@@ -274,9 +274,9 @@ def read_session(value, now=None):
         data = json.loads(_b64u_decode(payload))
         if data['x'] < (now or time.time()):
             return None
+        role = role_of(data['e'])
     except Exception:
         return None
-    role = role_of(data['e'])
     if not role:
         return None
     return {'email': data['e'], 'name': data.get('n') or data['e'], 'role': role}

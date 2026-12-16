@@ -34,9 +34,4 @@ function rankPin(rankId) {
 function applyRankPins() { RANKS.forEach(r => { if (r.id !== 'affiliate') r.icon = rankPin(r.id); }); }
 applyRankPins();
 
-// Una sola sonda: si el primer pin original existe se usan las imágenes; si no, no se piden (evita 404 en consola).
-(function () {
-  const probe = new Image();
-  probe.onload = () => { PIN_IMAGES = true; applyRankPins(); };
-  probe.src = `img/ranks/builder.${PIN_EXT}`;
-})();
+// Pines SVG integrados: sin sonda externa para evitar 404 cuando no se incluyen archivos PNG en img/ranks/.

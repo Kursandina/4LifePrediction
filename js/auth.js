@@ -197,12 +197,41 @@ async function auRemoveUser(email) {
     window[fn] = function () { const r = base.apply(this, arguments); auDecorate(); return r; };
   });
 
+  let _resolveAuthReady;
+  window.AUTH_READY = new Promise(r => { _resolveAuthReady = r; });
+
   (async function boot() {
-    const c = await auJson('/api/auth/config');
-    AUTH.cfg = c.data;
-    if (!c.data.enabled) return;                    // login desactivado (desarrollo local)
-    const me = await auJson('/api/auth/me');
-    if (me.ok) { AUTH.me = me.data; auDecorate(); setTimeout(auDecorate, 600); }
-    else auShowLogin();
+    try {
+      const c = await auJson('/api/auth/config');
+      AUTH.cfg = c.data || {};
+      if (!AUTH.cfg.enabled) {
+        _resolveAuthReady(true);
+        return;                    // login desactivado (desarrollo local)
+      }
+      if (Object.prototype.hasOwnProperty.call(AUTH.cfg, 'user')) {
+        if (AUTH.cfg.user) {
+          AUTH.me = AUTH.cfg.user;
+          auDecorate();
+          setTimeout(auDecorate, 600);
+          _resolveAuthReady(true);
+        } else {
+          auShowLogin();
+          _resolveAuthReady(false);
+        }
+        return;
+      }
+      const me = await auJson('/api/auth/me');
+      if (me.ok) {
+        AUTH.me = me.data;
+        auDecorate();
+        setTimeout(auDecorate, 600);
+        _resolveAuthReady(true);
+      } else {
+        auShowLogin();
+        _resolveAuthReady(false);
+      }
+    } catch (e) {
+      _resolveAuthReady(true);
+    }
   })();
 })();

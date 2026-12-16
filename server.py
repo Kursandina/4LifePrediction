@@ -12,7 +12,7 @@ import sys
 import json
 import time
 import zlib
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import urlparse, parse_qs, urlencode, unquote
 
 # Asegurar directorio de trabajo
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -307,7 +307,27 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
         if not origin:
             return True
         from urllib.parse import urlparse as _up
-        return (_up(origin).netloc or '').lower() == (self.headers.get('Host') or '').lower()
+        host = (self.headers.get('X-Forwarded-Host') or self.headers.get('Host') or '').split(',')[0].strip().lower()
+        return (_up(origin).netloc or '').lower() == host
+
+    def _normalize_vercel_path(self):
+        """Restaura la ruta original cuando Vercel reescribe hacia /api/index.py?__path=..."""
+        parsed = urlparse(self.path)
+        qs = parse_qs(parsed.query, keep_blank_values=True)
+        orig = (qs.pop('__path', None) or [None])[0]
+        if not orig and parsed.path == '/api/index.py':
+            for hdr in ('x-invoke-path', 'x-forwarded-uri', 'x-original-url'):
+                val = self.headers.get(hdr)
+                if val and val != '/api/index.py':
+                    orig = urlparse(val).path
+                    break
+        if orig:
+            if not orig.startswith('/'):
+                orig = '/' + orig
+            clean_q = urlencode(qs, doseq=True)
+            self.path = orig + ('?' + clean_q if clean_q else '')
+            parsed = urlparse(self.path)
+        return parsed
 
     def _static_policy(self, path):
         """'public' | 'auth' | 'deny' para una ruta que no es /api."""
@@ -363,9 +383,18 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
             return False
         try:
             if path == '/api/auth/config' and method == 'GET':
+                u = None
+                cfg_err = None
+                try:
+                    u = self._user()
+                except Exception as e:
+                    cfg_err = str(e)
+                user_info = {'email': u['email'], 'name': u['name'], 'role': u['role'], 'open': bool(u.get('open'))} if u else None
                 return self.send_json({'enabled': auth.auth_enabled(), 'clientId': auth.client_id() or None,
                                        'chunkedUpload': storage.enabled(),
-                                       'serverless': bool(os.environ.get('VERCEL'))}) or True
+                                       'serverless': bool(os.environ.get('VERCEL')),
+                                       'user': user_info,
+                                       **({'error': cfg_err} if cfg_err else {})}) or True
             if path == '/api/auth/me' and method == 'GET':
                 u = self._user()
                 if not u:
@@ -425,6 +454,8 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
                     return self.send_json({'success': True, 'users': auth.list_users()}) or True
         except ValueError as e:
             return self.send_json({'success': False, 'error': str(e), 'message': str(e)}, status=400) or True
+        except Exception as e:
+            return self.send_json({'success': False, 'error': 'server_error', 'message': str(e)}, status=500) or True
         return self.send_json({'error': 'not_found'}, status=404) or True
 
     def log_message(self, format, *args):
@@ -566,13 +597,13 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
         return self.send_json({'partial': True, 'got': res['got'], 'total': res['total']})
 
     def do_HEAD(self):
-        parsed = urlparse(self.path)
+        parsed = self._normalize_vercel_path()
         if not self._gate(parsed, 'HEAD'):
             return
         return super().do_HEAD()
 
     def do_GET(self):
-        parsed = urlparse(self.path)
+        parsed = self._normalize_vercel_path()
         if not self._gate(parsed, 'GET'):
             return
         if self._handle_auth_api('GET', parsed):
@@ -648,7 +679,7 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
         return super().do_GET()
 
     def do_POST(self):
-        parsed = urlparse(self.path)
+        parsed = self._normalize_vercel_path()
         if not self._gate(parsed, 'POST'):
             return
         if self._handle_auth_api('POST', parsed):

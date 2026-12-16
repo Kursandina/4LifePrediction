@@ -66,8 +66,11 @@ async function initApp() {
   renderSidebar();
   renderHeader();
 
+  // Esperar verificación de sesión antes de pedir /data/dataset.json (evita 401 en consola sin login)
+  const authReady = (typeof window.AUTH_READY !== 'undefined') ? await window.AUTH_READY : true;
+
   // Si no hay afiliados o está en demo, intentar cargar dataset del servidor Python
-  if (store.affiliates.length === 0 || store.isDemo) {
+  if (authReady && (store.affiliates.length === 0 || store.isDemo)) {
     const loaded = await store.loadFromServerDataset();
     if (loaded) {
       console.log('⚡ Dataset local cargado automáticamente desde el servidor Python');

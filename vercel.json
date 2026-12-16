@@ -24,12 +24,12 @@
     }
   ],
   "rewrites": [
-    { "source": "/api/(.*)", "destination": "/api/index.py" },
-    { "source": "/data/dataset.json", "destination": "/api/index.py" },
-    { "source": "/data/dataset.json.gz", "destination": "/api/index.py" },
-    { "source": "/config/(.*)", "destination": "/api/index.py" },
-    { "source": "/import/(.*)", "destination": "/api/index.py" },
-    { "source": "/(.*)\\.py", "destination": "/api/index.py" },
-    { "source": "/(README\\.md|requirements\\.txt|verify\\.js)", "destination": "/api/index.py" }
+    { "source": "/api/(.*)", "destination": "/api/index.py?__path=/api/$1" },
+    { "source": "/data/dataset.json", "destination": "/api/index.py?__path=/data/dataset.json" },
+    { "source": "/data/dataset.json.gz", "destination": "/api/index.py?__path=/data/dataset.json.gz" },
+    { "source": "/config/(.*)", "destination": "/api/index.py?__path=/config/$1" },
+    { "source": "/import/(.*)", "destination": "/api/index.py?__path=/import/$1" },
+    { "source": "/(.*)\\.py", "destination": "/api/index.py?__path=/$1.py" },
+    { "source": "/(README\\.md|requirements\\.txt|verify\\.js)", "destination": "/api/index.py?__path=/$1" }
   ]
 }

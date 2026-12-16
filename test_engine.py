@@ -691,7 +691,20 @@ class VercelSetupTests(unittest.TestCase):
         with open('vercel.json', 'r', encoding='utf-8') as f:
             cfg = json.load(f)
         self.assertIn('api/index.py', cfg.get('functions', {}))
-        self.assertTrue(any(r.get('destination') == '/api/index.py' for r in cfg.get('rewrites', [])))
+        self.assertTrue(any((r.get('destination') or '').startswith('/api/index.py') for r in cfg.get('rewrites', [])))
+
+        # Verificar que __path de Vercel restaura la ruta original y los parámetros
+        fake = object.__new__(server.IntelligenceHubHandler)
+        fake.path = '/api/index.py?__path=/api/auth/config'
+        fake.headers = {}
+        p = fake._normalize_vercel_path()
+        self.assertEqual(p.path, '/api/auth/config')
+        self.assertTrue(p.path in server.IntelligenceHubHandler.AUTH_OPEN_API)
+
+        fake.path = '/api/index.py?__path=/api/upload&name=Target.xls.gz&idx=0'
+        p2 = fake._normalize_vercel_path()
+        self.assertEqual(p2.path, '/api/upload')
+        self.assertIn('name=Target.xls.gz', p2.query)
 
 
 class CompactDatasetAndGzTests(unittest.TestCase):
