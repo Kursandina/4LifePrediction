@@ -669,26 +669,11 @@ class DataStore {
     };
     this.affiliates = affiliates;
 
-    // Reconstruir monthlyData para gráficas
+    // Metadatos mensuales vacíos para getMonthKeys() / getConfidenceLevel(); las gráficas usan store.network y aff.history en O(1)
     this.monthlyData = {};
     const months = data.monthsTracked || [];
-    months.forEach(m => { this.monthlyData[m] = []; });
-
-    affiliates.forEach(aff => {
-      if (aff.history && Array.isArray(aff.history)) {
-        aff.history.forEach(h => {
-          const m = h.month;
-          if (!this.monthlyData[m]) this.monthlyData[m] = [];
-          this.monthlyData[m].push({
-            id: aff.id,
-            vp: h.vp || 0,
-            lp3: h.lp3 || 0,
-            ov: h.ov || 0,
-            paidRank: h.paidRank
-          });
-        });
-      }
-    });
+    for (let i = 0; i < months.length; i++) this.monthlyData[months[i]] = [];
+    this._catCounts = null;
 
     if (!skipPredictions) this.runPredictions();
     return true;

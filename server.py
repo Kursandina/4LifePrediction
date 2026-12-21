@@ -141,7 +141,9 @@ def get_cached_dataset_info():
             return {'exists': False}
         return {'exists': True, 'generatedAt': m.get('generatedAt'), 'activeMonth': m.get('activeMonth'),
                 'executionTimeSeconds': m.get('executionTimeSeconds'), 'stats': m.get('stats'),
-                'fileSizeBytes': m.get('jsonBytes')}
+                'fileSizeBytes': m.get('jsonBytes'), 'updatedBy': m.get('updatedBy'),
+                'targetFile': m.get('targetFile'), 'dpFile': m.get('dpFile'),
+                'importedFrom': m.get('importedFrom')}
     ds_file = _dataset_file()
     if not os.path.exists(ds_file):
         return {'exists': False}
@@ -158,7 +160,11 @@ def get_cached_dataset_info():
                 'activeMonth': meta.get('activeMonth'),
                 'executionTimeSeconds': meta.get('executionTimeSeconds'),
                 'stats': meta.get('stats'),
-                'fileSizeBytes': os.path.getsize(ds_file)
+                'fileSizeBytes': os.path.getsize(ds_file),
+                'updatedBy': meta.get('updatedBy'),
+                'targetFile': meta.get('targetFile'),
+                'dpFile': meta.get('dpFile'),
+                'importedFrom': meta.get('importedFrom'),
             }
             _cached_info[ds_file] = (mtime, info)
             return info
@@ -214,7 +220,7 @@ def _export_dataset():
         return None
 
 
-def _import_dataset(name, raw):
+def _import_dataset(name, raw, updated_by=None):
     """Instala un dataset ya procesado (subido como dataset_<PAÍS>_<fecha>.json[.gz]) sin procesar nada en la nube."""
     m = DATASET_NAME_RE.match(name)
     if not m:
@@ -223,7 +229,10 @@ def _import_dataset(name, raw):
     if code != countries.current():
         raise ValueError(f'Ese dataset es del país {code} y estás en {countries.current()}. Cambia de país arriba a la derecha y vuelve a subirlo.')
     if raw[:2] == b'\x1f\x8b':
+        raw_gz = raw
         raw = zlib.decompress(raw, 16 + zlib.MAX_WBITS)
+    else:
+        raw_gz = None
     try:
         data = json.loads(raw.decode('utf-8'))
     except ValueError:
@@ -232,16 +241,16 @@ def _import_dataset(name, raw):
         raise ValueError('El archivo no parece un dataset procesado de 4Life (falta activeMonth o los afiliados).')
     meta = {'generatedAt': data.get('generatedAt'), 'activeMonth': data.get('activeMonth'),
             'executionTimeSeconds': data.get('executionTimeSeconds'), 'stats': data.get('stats'),
-            'country': code, 'importedFrom': name}
+            'country': code, 'importedFrom': name, 'updatedBy': updated_by}
     if storage.enabled():
-        storage.dataset_put(raw, meta)
+        storage.dataset_put(None if raw_gz is not None else raw, meta, gz_bytes=raw_gz, json_len=len(raw))
     else:
         f = _dataset_file()
         os.makedirs(os.path.dirname(f), exist_ok=True)
         with open(f, 'wb') as fh:
             fh.write(raw)
         with open(f + '.gz', 'wb') as fh:
-            fh.write(__import__('gzip').compress(raw, compresslevel=6))
+            fh.write(raw_gz if raw_gz is not None else __import__('gzip').compress(raw, compresslevel=1))
     _cached_info.clear()
     return {'activeMonth': data.get('activeMonth'), 'country': code, 'name': name}
 
@@ -288,16 +297,26 @@ def _before_process():
         storage.snapshots_down(snapshots.default_snap_dir())
 
 
-def _after_process(result, keep=()):
+def _after_process(result, keep=(), meta_extra=None):
     """Con MongoDB: guarda el dataset nuevo, los snapshots y borra los reportes subidos (ya no hacen falta)."""
     if not storage.enabled():
         return
     import snapshots
-    with open(_dataset_file(), 'rb') as f:
-        raw = f.read()
-    storage.dataset_put(raw, {'generatedAt': result.get('generatedAt'), 'activeMonth': result.get('activeMonth'),
-                              'executionTimeSeconds': result.get('executionTimeSeconds'), 'stats': result.get('stats'),
-                              'country': countries.current()})
+    ds_file = _dataset_file()
+    ds_gz = ds_file + '.gz'
+    meta = {'generatedAt': result.get('generatedAt'), 'activeMonth': result.get('activeMonth'),
+            'executionTimeSeconds': result.get('executionTimeSeconds'), 'stats': result.get('stats'),
+            'country': countries.current()}
+    if meta_extra:
+        meta.update({k: v for k, v in meta_extra.items() if v is not None})
+    if os.path.exists(ds_gz):
+        with open(ds_gz, 'rb') as f:
+            gz = f.read()
+        storage.dataset_put(None, meta, gz_bytes=gz, json_len=result.get('_jsonBytes'))
+    else:
+        with open(ds_file, 'rb') as f:
+            raw = f.read()
+        storage.dataset_put(raw, meta)
     storage.snapshots_up(snapshots.default_snap_dir())
     storage.uploads_clear(keep_names=keep)          # el Distributor Performance usado se conserva para el próximo Target
     _uploads_sig.pop(countries.current(), None)
@@ -311,7 +330,7 @@ def _after_process(result, keep=()):
             pass
 
 
-def _execute_process(target_f, dp_f, force=False, progress=None):
+def _execute_process(target_f, dp_f, force=False, progress=None, updated_by=None):
     """Ejecuta la integración completa (compartido entre modo síncrono/Vercel y hilo en segundo plano)."""
     t0 = time.time()
     _before_process()
@@ -323,7 +342,9 @@ def _execute_process(target_f, dp_f, force=False, progress=None):
                          f'Parece un archivo viejo; si es intencional, procésalo con "forzar".')
     result = processor.run_integration(target_f, dp_f, progress=progress)
     _cached_info.clear()
-    _after_process(result, keep=(os.path.basename(dp_f),))
+    _after_process(result, keep=(os.path.basename(dp_f),), meta_extra={
+        'updatedBy': updated_by, 'targetFile': os.path.basename(target_f), 'dpFile': os.path.basename(dp_f),
+    })
     result['exportFile'] = _export_dataset()
     dp_last = (result.get('monthsTracked') or [None])[0]
     warning = None
@@ -336,14 +357,14 @@ def _execute_process(target_f, dp_f, force=False, progress=None):
     return result, round(time.time() - t0, 2), warning
 
 
-def _run_process_thread(target_f, dp_f, force, country=None):
+def _run_process_thread(target_f, dp_f, force, country=None, updated_by=None):
     countries.set_current(country)
 
     def prog(stage, pct):
         _PROC['stage'], _PROC['pct'] = stage, pct
 
     try:
-        result, total_t, warning = _execute_process(target_f, dp_f, force=force, progress=prog)
+        result, total_t, warning = _execute_process(target_f, dp_f, force=force, progress=prog, updated_by=updated_by)
         _PROC.update({'country': countries.current(), 'result': {'activeMonth': result.get('activeMonth'), 'stats': result.get('stats'),
                                  'seconds': round(total_t, 1), 'targetFile': os.path.basename(target_f),
                                  'dpFile': os.path.basename(dp_f), 'exportFile': result.get('exportFile')},
@@ -769,7 +790,7 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
             return self.send_json({'error': 'bad_chunk', 'message': str(e)}, status=400)
         if res['complete'] and res.get('kind') == 'dataset':
             try:
-                info = _import_dataset(name, storage.upload_bytes(name))
+                info = _import_dataset(name, storage.upload_bytes(name), updated_by=(self._user() or {}).get('email'))
             except (ValueError, zlib.error) as e:
                 storage.upload_delete(name)
                 return self.send_json({'error': 'bad_dataset', 'message': str(e)}, status=400)
@@ -936,7 +957,7 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
             if kind == 'dataset':
                 try:
                     with open(tmp, 'rb') as fh:
-                        info = _import_dataset(name, fh.read())
+                        info = _import_dataset(name, fh.read(), updated_by=_u.get('email'))
                 except (ValueError, zlib.error) as e:
                     os.remove(tmp)
                     return self.send_json({'error': 'bad_dataset', 'message': str(e)}, status=400)
@@ -959,7 +980,7 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
                 _PROC.update({'country': countries.current(), 'running': True, 'stage': 'Iniciando', 'pct': 1, 'result': None, 'error': None,
                               'warning': None, 'startedAt': time.time()})
             force = (parse_qs(parsed.query).get('force') or ['0'])[0] == '1'
-            threading.Thread(target=_run_process_thread, args=(target_f, dp_f, force, countries.current()), daemon=True).start()
+            threading.Thread(target=_run_process_thread, args=(target_f, dp_f, force, countries.current(), _u.get('email')), daemon=True).start()
             return self.send_json({'started': True}, status=202)
 
         # Endpoint para procesar los archivos detectados (modo síncrono: usado también en Vercel serverless)
@@ -977,7 +998,7 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
                     }, status=400)
 
                 force = (parse_qs(parsed.query).get('force') or ['0'])[0] == '1'
-                result, total_t, warning = _execute_process(target_f, dp_f, force=force)
+                result, total_t, warning = _execute_process(target_f, dp_f, force=force, updated_by=_u.get('email'))
 
                 return self.send_json({
                     'success': True,

@@ -357,7 +357,7 @@ function anSimBlock() {
       <input type="range" min="0" max="${max}" step="${step}" value="${AN.simDelta[f.key] || 0}" style="width:100%;" oninput="document.getElementById('anSv_${f.key}').textContent='+'+Number(this.value).toLocaleString('es-CO'); anSimSet('${f.key}', this.value)"></div>`;
   }).join('');
   return `<div class="card" style="margin-bottom:var(--space-lg);">
-    <div class="card-header"><div><div class="card-title">🎯 ${anL('Simulador de metas (1 o más rangos)', 'Goal simulator (multi-rank)')}</div>
+    <div class="card-header"><div><div class="card-title" style="display:flex; align-items:center; gap:7px;">${uiIcon('target', 18)} ${anL('Simulador de metas (1 o más rangos)', 'Goal simulator (multi-rank)')}</div>
       <div class="card-subtitle">${anL('Mueve los controles o cambia la meta para ver hasta qué rango subiría la persona (puede saltar 2 o más rangos). Solo afiliados del Target.', 'Move the sliders or pick a higher target rank to test multi-rank jumps.')}</div></div></div>
     <div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:12px; align-items:center;">
       <div style="position:relative; flex:1; min-width:240px; max-width:420px;">
@@ -390,10 +390,10 @@ function renderAnalysisPage() {
   const leaders = (store.getUniqueLeaders() || []).slice().sort((a, b) => (b.count || b.affiliateCount || 0) - (a.count || a.affiliateCount || 0)).slice(0, 60);
 
   area.innerHTML = `
-    <div class="page-header"><div><h1>📈 ${anL('Métricas y análisis', 'Metrics & analysis')}</h1>
+    <div class="page-header"><div><h1 class="page-title-icon">${uiIcon('metrics', 24)} ${anL('Métricas y análisis', 'Metrics & analysis')}</h1>
       <p>${anL('Qué cambió, cómo está estructurada la red y qué pasaría si… Las gráficas respetan los filtros.', 'What changed, network structure and what-ifs.')}</p></div></div>
     <div class="card" style="margin-bottom:var(--space-lg);"><div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
-      <b style="font-size:0.85rem;">🔎 ${anL('Filtrar', 'Filter')}:</b>
+      <b style="font-size:0.85rem; display:inline-flex; align-items:center; gap:5px;">${uiIcon('search', 14)} ${anL('Filtrar', 'Filter')}:</b>
       <select class="form-control" style="max-width:240px;" onchange="anSetFilter('dept', this.value)"><option value="all">${anL('Todos los departamentos', 'All departments')}</option>${depts.map(([d, n, lb]) => `<option value="${anEsc(d)}" ${AN.dept === d ? 'selected' : ''}>${anEsc(lb)} (${anFmt(n)})</option>`).join('')}</select>
       <select class="form-control" style="max-width:280px;" onchange="anSetFilter('leader', this.value)"><option value="all">${anL('Todos los matriculadores', 'All enrollers')}</option>${leaders.map(l => `<option value="${anEsc(String(l.id))}" ${AN.leader === String(l.id) ? 'selected' : ''}>${anEsc(String(l.name || '').replace(/\((CO|US)\)\s*$/i, ''))}</option>`).join('')}</select>
       ${(AN.dept !== 'all' || AN.leader !== 'all') ? `<button class="btn btn-ghost btn-sm" onclick="AN.dept='all';AN.leader='all';renderAnalysisPage()">✖ ${anL('Quitar filtros', 'Clear')}</button>` : ''}

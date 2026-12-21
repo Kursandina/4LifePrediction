@@ -93,7 +93,8 @@ function auDecorate() {
     const last = navs[navs.length - 1];
     if (last && !last.querySelector('[data-page="access"]')) {
       const li = document.createElement('li');
-      li.innerHTML = `<a data-page="access" onclick="navigateTo('access')"><span class="nav-icon">🔐</span>${auL('Accesos', 'Access')}</a>`;
+      const lbl = auL('Accesos', 'Access');
+      li.innerHTML = `<a data-page="access" title="${lbl}" onclick="navigateTo('access')"><span class="nav-icon">${typeof uiIcon === 'function' ? uiIcon('access', 18) : ''}</span><span class="nav-label">${lbl}</span></a>`;
       last.appendChild(li);
       if (AppState.currentPage === 'access') li.firstChild.classList.add('active');
     }
@@ -104,7 +105,7 @@ function auDecorate() {
 async function auRenderAccess() {
   const area = document.getElementById('contentArea');
   if (!area) return;
-  area.innerHTML = `<div class="page-header"><div><h1>🔐 ${auL('Accesos', 'Access')}</h1><p>${auL('Solo pueden entrar los correos de Google que estén en esta lista.', 'Only Google accounts on this list can sign in.')}</p></div></div><div id="auBody" style="color:var(--text-muted);">${auL('Cargando…', 'Loading…')}</div>`;
+  area.innerHTML = `<div class="page-header"><div><h1 class="page-title-icon">${typeof uiIcon === 'function' ? uiIcon('access', 24) : ''} ${auL('Accesos', 'Access')}</h1><p>${auL('Solo pueden entrar los correos de Google que estén en esta lista.', 'Only Google accounts on this list can sign in.')}</p></div></div><div id="auBody" style="color:var(--text-muted);">${auL('Cargando…', 'Loading…')}</div>`;
   const r = await auJson('/api/admin/users');
   const body = document.getElementById('auBody');
   if (!body) return;

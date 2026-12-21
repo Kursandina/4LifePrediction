@@ -866,6 +866,89 @@ class CompactDatasetAndGzTests(unittest.TestCase):
             self.assertIn('5001', d_hist)
 
 
+    def test_clean_num_us_and_eu_and_deep_csv_delimiter(self):
+        self.assertAlmostEqual(processor.clean_num('1,234.56'), 1234.56)
+        self.assertAlmostEqual(processor.clean_num('1.234,56'), 1234.56)
+        import gzip, tempfile, os
+        pad = '\n'.join(['Reporte 4Life'] * 12) + '\n'
+        target_csv = (
+            pad
+            + 'Updated: 2026-12-10\n'
+            + ';'.join(TARGET_HEADER) + '\n'
+            + ';'.join(['' for _ in TARGET_HEADER])
+        ).encode('utf-8')
+        # Fila válida con ; después de 12 líneas sin separador
+        row = {h: '' for h in TARGET_HEADER}
+        row.update({'DistId': '777', 'EnglishName': 'Maria Semicolon', 'RankDescription': 'Diamond',
+                    'HighRankDescription': 'Diamond', 'LP': '125', 'Lvl3GLP': '3500', 'OrgLP': '9000',
+                    'FrontLineEnrolled': '4', 'TotalEnrolled': '8', 'LastUpdated': '12/15/2026'})
+        csv_body = (pad + ';'.join(TARGET_HEADER) + '\n' + ';'.join(row[h] for h in TARGET_HEADER) + '\n').encode('utf-8')
+        with tempfile.TemporaryDirectory() as tmp:
+            p = os.path.join(tmp, 'deep.csv.gz')
+            with open(p, 'wb') as f:
+                f.write(gzip.compress(csv_body))
+            mk, affs = processor.process_target_report(p)
+            self.assertEqual(mk, '2026-12')
+            self.assertEqual(len(affs), 1)
+            self.assertEqual(affs[0]['id'], '777')
+
+    def test_frozen_model_cache_skips_backtest_on_vercel(self):
+        import json, tempfile, os, countries
+        orig_cache = processor.MODEL_CACHE_PATH
+        orig_bt = predictor.run_backtest
+        orig_ch = churn.run_churn_backtest
+        orig_vercel = os.environ.get('VERCEL')
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                cache_p = os.path.join(tmp, 'trained_models.json')
+                with open(cache_p, 'w', encoding='utf-8') as f:
+                    json.dump({'version': 1, 'countries': {'CO': {
+                        'calib_curve': {'1': {'w': [0.0] * 12, 'mu': [0.0] * 11, 'sd': [1.0] * 11},
+                                        '3': {'w': [0.0] * 12, 'mu': [0.0] * 11, 'sd': [1.0] * 11},
+                                        '6': {'w': [0.0] * 12, 'mu': [0.0] * 11, 'sd': [1.0] * 11}},
+                        'rank_stats': {},
+                        'churn_res': {'metrics': {'auc': 0.8}, 'model': None},
+                        'bt_metrics': {'note': 'cached'},
+                    }}}, f)
+                processor.MODEL_CACHE_PATH = cache_p
+                os.environ['VERCEL'] = '1'
+                countries.set_current('CO')
+                called = {'bt': 0, 'ch': 0}
+                def fail_bt(*a, **kw):
+                    called['bt'] += 1
+                    raise AssertionError('No debía ejecutar run_backtest')
+                def fail_ch(*a, **kw):
+                    called['ch'] += 1
+                    raise AssertionError('No debía ejecutar run_churn_backtest')
+                predictor.run_backtest = fail_bt
+                churn.run_churn_backtest = fail_ch
+
+                tp = os.path.join(tmp, 'target.csv')
+                dp = os.path.join(tmp, 'dp.csv')
+                write_target(tp, [{'id': '1', 'name': 'Uno', 'rank': 'Associate', 'high': 'Associate',
+                                   'vp': 120, 'lp3': 200, 'ov': 200, 'front': 1, 'tot': 1}])
+                write_dp(dp, [{'id': '1', 'name': 'Uno', 'high': 'Associate',
+                               'vp': [120] * 12, 'lp3': [200] * 12, 'ov': [200] * 12, 'par': ['Associate'] * 12}])
+                orig_out, orig_snap = processor.OUTPUT_FILE, snapshots.SNAP_DIR
+                processor.OUTPUT_FILE = os.path.join(tmp, 'dataset.json')
+                snapshots.SNAP_DIR = os.path.join(tmp, 'snaps')
+                try:
+                    res = processor.run_integration(tp, dp)
+                finally:
+                    processor.OUTPUT_FILE, snapshots.SNAP_DIR = orig_out, orig_snap
+                self.assertEqual(called['bt'], 0)
+                self.assertEqual(called['ch'], 0)
+                self.assertEqual(res['forecastModel']['backtest']['note'], 'cached')
+        finally:
+            processor.MODEL_CACHE_PATH = orig_cache
+            predictor.run_backtest = orig_bt
+            churn.run_churn_backtest = orig_ch
+            if orig_vercel is None:
+                os.environ.pop('VERCEL', None)
+            else:
+                os.environ['VERCEL'] = orig_vercel
+
+
 class MultiCountryTests(unittest.TestCase):
     """Varios países: cada uno con su dataset, snapshots, departamentos, usuarios y almacenamiento."""
 

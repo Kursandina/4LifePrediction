@@ -8,6 +8,7 @@ const AppState = {
   currentPage: 'dashboard',
   currentLang: localStorage.getItem('4life_lang') || 'es',
   currentTheme: localStorage.getItem('4life_theme') || 'light',
+  sidebarCollapsed: localStorage.getItem('4life_sidebar_collapsed') === '1',
   selectedAffiliate: null,
   selectedLeader: null,
   trendMetric: 'avgLP3',     // 'avgLP3' | 'active' | 'ready'
@@ -63,6 +64,7 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 
 async function initApp() {
+  applySidebarState();
   renderSidebar();
   renderHeader();
 
@@ -114,7 +116,7 @@ function toggleLanguage() {
 function updateLanguageUI() {
   const langBtn = document.getElementById('langToggle');
   if (langBtn) {
-    langBtn.textContent = AppState.currentLang === 'es' ? '🌐 EN' : '🌐 ES';
+    langBtn.innerHTML = `${uiIcon('globe', 15)} <span>${AppState.currentLang === 'es' ? 'EN' : 'ES'}</span>`;
   }
 }
 
@@ -184,65 +186,88 @@ function navigateTo(page, data = null) {
   }
 }
 
+function applySidebarState() {
+  const sidebar = document.getElementById('sidebar');
+  const layout = (document.querySelector && document.querySelector('.app-layout')) || null;
+  if (sidebar && sidebar.classList) sidebar.classList.toggle('collapsed', AppState.sidebarCollapsed);
+  if (layout && layout.classList) layout.classList.toggle('sidebar-collapsed', AppState.sidebarCollapsed);
+}
+
+function toggleSidebarCollapse() {
+  AppState.sidebarCollapsed = !AppState.sidebarCollapsed;
+  try { localStorage.setItem('4life_sidebar_collapsed', AppState.sidebarCollapsed ? '1' : '0'); } catch (e) { /* nada */ }
+  applySidebarState();
+  renderSidebar();
+}
+
 // ============= SIDEBAR =============
 function renderSidebar() {
   const sidebar = document.getElementById('sidebar');
+  if (!sidebar) return;
   const hasData = store.affiliates.length > 0;
-  const readyCount = store.affiliates.filter(a => a.predictionScore >= 80).length;
+  let readyCount = 0;
+  for (let i = 0; i < store.affiliates.length; i++) {
+    if (store.affiliates[i].predictionScore >= 80) readyCount++;
+  }
+  const es = AppState.currentLang === 'es';
+  const collapsed = Boolean(AppState.sidebarCollapsed);
 
   sidebar.innerHTML = `
     <div class="sidebar-brand">
-      <div class="brand-icon">4L</div>
-      <div>
+      <div class="brand-icon" onclick="${collapsed ? 'toggleSidebarCollapse()' : "navigateTo('dashboard')"}" title="${collapsed ? (es ? 'Expandir menú' : 'Expand menu') : '4Life Predict'}">4L</div>
+      <div class="brand-info">
         <div class="brand-text">4Life Predict</div>
         <div class="brand-sub">Intelligence Hub</div>
       </div>
+      <button class="sidebar-collapse-btn" onclick="toggleSidebarCollapse()" title="${collapsed ? (es ? 'Expandir barra lateral' : 'Expand sidebar') : (es ? 'Colapsar barra lateral' : 'Collapse sidebar')}" aria-label="Toggle Sidebar">
+        ${uiIcon(collapsed ? 'chevronRight' : 'chevronLeft', 14)}
+      </button>
     </div>
 
     <div class="sidebar-section">
       <div class="sidebar-section-title">MENU</div>
       <ul class="sidebar-nav">
         <li>
-          <a data-page="dashboard" onclick="navigateTo('dashboard')" class="${AppState.currentPage === 'dashboard' ? 'active' : ''}">
-            <span class="nav-icon">📊</span>
-            ${t('dashboard')}
+          <a data-page="dashboard" title="${t('dashboard')}" onclick="navigateTo('dashboard')" class="${AppState.currentPage === 'dashboard' ? 'active' : ''}">
+            <span class="nav-icon">${uiIcon('dashboard', 18)}</span>
+            <span class="nav-label">${t('dashboard')}</span>
           </a>
         </li>
         <li>
-          <a data-page="today" onclick="navigateTo('today')" class="${AppState.currentPage === 'today' ? 'active' : ''}">
-            <span class="nav-icon">✅</span>
-            Qué hacer hoy
+          <a data-page="today" title="Qué hacer hoy" onclick="navigateTo('today')" class="${AppState.currentPage === 'today' ? 'active' : ''}">
+            <span class="nav-icon">${uiIcon('today', 18)}</span>
+            <span class="nav-label">Qué hacer hoy</span>
           </a>
         </li>
         <li>
-          <a data-page="affiliates" onclick="navigateTo('affiliates')" class="${['affiliates', 'affiliate-detail'].includes(AppState.currentPage) ? 'active' : ''}">
-            <span class="nav-icon">👥</span>
-            ${t('affiliates')}
+          <a data-page="affiliates" title="${t('affiliates')}" onclick="navigateTo('affiliates')" class="${['affiliates', 'affiliate-detail'].includes(AppState.currentPage) ? 'active' : ''}">
+            <span class="nav-icon">${uiIcon('affiliates', 18)}</span>
+            <span class="nav-label">${t('affiliates')}</span>
             ${hasData ? `<span class="nav-badge">${store.affiliates.length}</span>` : ''}
           </a>
         </li>
         ${SHOW_ORGANIZATION ? `<li>
-          <a data-page="organization" onclick="navigateTo('organization')" class="${AppState.currentPage === 'organization' ? 'active' : ''}">
-            <span class="nav-icon">🌳</span>
-            ${t('organization')}
+          <a data-page="organization" title="${t('organization')}" onclick="navigateTo('organization')" class="${AppState.currentPage === 'organization' ? 'active' : ''}">
+            <span class="nav-icon">${uiIcon('tree', 18)}</span>
+            <span class="nav-label">${t('organization')}</span>
           </a>
         </li>` : ''}
         <li>
-          <a data-page="leaders" onclick="navigateTo('leaders')" class="${['leaders', 'leader-detail'].includes(AppState.currentPage) ? 'active' : ''}">
-            <span class="nav-icon">🏅</span>
-            ${t('leaders')}
-          </a>
-        </li>
- <li>
-          <a data-page="analysis" onclick="navigateTo('analysis')" class="${AppState.currentPage === 'analysis' ? 'active' : ''}">
-            <span class="nav-icon">📈</span>
-            ${AppState.currentLang === 'es' ? 'Métricas' : 'Metrics'}
+          <a data-page="leaders" title="${t('leaders')}" onclick="navigateTo('leaders')" class="${['leaders', 'leader-detail'].includes(AppState.currentPage) ? 'active' : ''}">
+            <span class="nav-icon">${uiIcon('leaders', 18)}</span>
+            <span class="nav-label">${t('leaders')}</span>
           </a>
         </li>
         <li>
-          <a data-page="predictions" onclick="navigateTo('predictions')" class="${AppState.currentPage === 'predictions' ? 'active' : ''}">
-            <span class="nav-icon">🔮</span>
-            ${t('predictions')}
+          <a data-page="analysis" title="${es ? 'Métricas' : 'Metrics'}" onclick="navigateTo('analysis')" class="${AppState.currentPage === 'analysis' ? 'active' : ''}">
+            <span class="nav-icon">${uiIcon('metrics', 18)}</span>
+            <span class="nav-label">${es ? 'Métricas' : 'Metrics'}</span>
+          </a>
+        </li>
+        <li>
+          <a data-page="predictions" title="${t('predictions')}" onclick="navigateTo('predictions')" class="${AppState.currentPage === 'predictions' ? 'active' : ''}">
+            <span class="nav-icon">${uiIcon('predictions', 18)}</span>
+            <span class="nav-label">${t('predictions')}</span>
             ${readyCount > 0 ? `<span class="nav-badge">${readyCount}</span>` : ''}
           </a>
         </li>
@@ -253,17 +278,17 @@ function renderSidebar() {
       <div class="sidebar-section-title">${t('settings').toUpperCase()}</div>
       <ul class="sidebar-nav">
         <li>
-          <a data-page="import" onclick="navigateTo('import')" class="${AppState.currentPage === 'import' ? 'active' : ''}">
-            <span class="nav-icon">📥</span>
-            ${t('importData')}
+          <a data-page="import" title="${t('importData')}" onclick="navigateTo('import')" class="${AppState.currentPage === 'import' ? 'active' : ''}">
+            <span class="nav-icon">${uiIcon('import', 18)}</span>
+            <span class="nav-label">${t('importData')}</span>
           </a>
         </li>
       </ul>
     </div>
 
     <div class="sidebar-footer">
-      <div class="sidebar-user" onclick="toggleTheme()">
-        <div class="user-avatar">${AppState.currentTheme === 'light' ? '☀️' : '🌙'}</div>
+      <div class="sidebar-user" onclick="toggleTheme()" title="${AppState.currentTheme === 'light' ? t('lightMode') : t('darkMode')} — ${t('clickToSwitch')}">
+        <div class="user-avatar">${uiIcon(AppState.currentTheme === 'light' ? 'sun' : 'moon', 17)}</div>
         <div class="user-info">
           <div class="user-name">${AppState.currentTheme === 'light' ? t('lightMode') : t('darkMode')}</div>
           <div class="user-role">${t('clickToSwitch')}</div>
@@ -271,6 +296,7 @@ function renderSidebar() {
       </div>
     </div>
   `;
+  applySidebarState();
 }
 
 // ============= HEADER =============
@@ -278,21 +304,22 @@ function renderHeader() {
   const header = document.getElementById('mainHeader');
   header.innerHTML = `
     <div class="header-left">
-      <button class="mobile-toggle" onclick="toggleMobileSidebar()" aria-label="Menu">☰</button>
+      <button class="mobile-toggle" onclick="toggleMobileSidebar()" aria-label="Menu">${uiIcon('menu', 18)}</button>
+      <button class="header-btn desktop-sidebar-btn" onclick="toggleSidebarCollapse()" title="${AppState.currentLang === 'es' ? 'Mostrar / ocultar menú' : 'Toggle sidebar'}" aria-label="Toggle sidebar">${uiIcon('sidebar', 17)}</button>
       <div class="header-search">
-        <span class="search-icon">🔍</span>
+        <span class="search-icon">${uiIcon('search', 16)}</span>
         <input type="search" placeholder="${t('search')}" id="globalSearch" value="${AppState.filters.search}" oninput="handleGlobalSearch(this.value)">
       </div>
     </div>
     <div class="header-right">
       <button class="lang-toggle" id="langToggle" onclick="toggleLanguage()">
-        ${AppState.currentLang === 'es' ? '🌐 EN' : '🌐 ES'}
+        ${uiIcon('globe', 15)} <span>${AppState.currentLang === 'es' ? 'EN' : 'ES'}</span>
       </button>
       <button class="header-btn" onclick="toggleTheme()" title="Toggle Theme">
-        ${AppState.currentTheme === 'light' ? '🌙' : '☀️'}
+        ${uiIcon(AppState.currentTheme === 'light' ? 'moon' : 'sun', 17)}
       </button>
       <button class="header-btn" onclick="navigateTo('import')" title="${t('importData')}">
-        📥
+        ${uiIcon('import', 17)}
       </button>
       <div class="header-profile">
         <div class="header-profile-avatar">4L</div>
@@ -363,49 +390,55 @@ function renderAffiliatesPage() {
         </div>
       </div>
       <div class="empty-state">
-        <div class="empty-icon">👥</div>
+        <div class="empty-icon">${uiIcon('affiliates', 38)}</div>
         <h3>${t('noData')}</h3>
         <p>${t('noDataDesc')}</p>
-        <button class="btn btn-primary" onclick="navigateTo('import')">📥 ${t('importData')}</button>
+        <button class="btn btn-primary" onclick="navigateTo('import')">${uiIcon('import', 16)} ${t('importData')}</button>
       </div>
     `;
   }
 
   const rankOptions = RANKS.map(r => `<option value="${r.id}" ${AppState.filters.rank === r.id ? 'selected' : ''}>${getRankName(r.id)}</option>`).join('');
+  const leaderRanksSet = new Set(['diamond','diamond_elite','presidential','presidential_elite','bronze','bronze_elite','silver','silver_elite','gold','gold_elite','platinum','platinum_elite']);
 
-  const targetCount = store.affiliates.filter(a => a.inTargetReport).length;
-  const potentialCount = store.affiliates.filter(a => a.isPotentialAdvancement).length;
-  const complyingCount = store.affiliates.filter(a => a.inTargetReport && (a.vp || 0) >= 100).length;
-  const leaderRanks = ['diamond','diamond_elite','presidential','presidential_elite','bronze','bronze_elite','silver','silver_elite','gold','gold_elite','platinum','platinum_elite'];
-  const leaderCount = store.affiliates.filter(a => leaderRanks.includes(a.highestRank || a.rankId)).length;
+  if (!store._catCounts || store._catCountsLen !== store.affiliates.length || store._catCountsMonth !== store.activeMonth) {
+    let targetCount = 0, potentialCount = 0, complyingCount = 0, leaderCount = 0;
+    for (let i = 0; i < store.affiliates.length; i++) {
+      const a = store.affiliates[i];
+      if (a.inTargetReport) {
+        targetCount++;
+        if ((a.vp || 0) >= 100) complyingCount++;
+      }
+      if (a.isPotentialAdvancement) potentialCount++;
+      if (leaderRanksSet.has(a.highestRank || a.rankId)) leaderCount++;
+    }
+    store._catCounts = { targetCount, potentialCount, complyingCount, leaderCount };
+    store._catCountsLen = store.affiliates.length;
+    store._catCountsMonth = store.activeMonth;
+  }
+  const { targetCount, potentialCount, complyingCount, leaderCount } = store._catCounts;
 
   const currentCategory = AppState.filters.category || 'all';
+  const fRank = AppState.filters.rank;
+  const fStatus = AppState.filters.status;
+  const q = AppState.filters.search ? AppState.filters.search.toLowerCase() : '';
 
-  let filtered = [...store.affiliates];
-
-  if (currentCategory === 'targets') {
-    filtered = filtered.filter(a => a.inTargetReport);
-  } else if (currentCategory === 'potentials') {
-    filtered = filtered.filter(a => a.isPotentialAdvancement);
-  } else if (currentCategory === 'leaders') {
-    filtered = filtered.filter(a => leaderRanks.includes(a.highestRank || a.rankId));
-  } else if (currentCategory === 'complying') {
-    filtered = filtered.filter(a => a.inTargetReport && (a.vp || 0) >= 100);
-  }
-
-  if (AppState.filters.rank !== 'all') {
-    filtered = filtered.filter(a => a.rankId === AppState.filters.rank);
-  }
-  if (AppState.filters.status !== 'all') {
-    filtered = filtered.filter(a => a.status === AppState.filters.status);
-  }
-  if (AppState.filters.search) {
-    const q = AppState.filters.search.toLowerCase();
-    filtered = filtered.filter(a =>
-      a.name.toLowerCase().includes(q) ||
-      a.id.toLowerCase().includes(q) ||
-      (a.leaderName && a.leaderName.toLowerCase().includes(q))
-    );
+  const filtered = [];
+  for (let i = 0; i < store.affiliates.length; i++) {
+    const a = store.affiliates[i];
+    if (currentCategory === 'targets' && !a.inTargetReport) continue;
+    else if (currentCategory === 'potentials' && !a.isPotentialAdvancement) continue;
+    else if (currentCategory === 'leaders' && !leaderRanksSet.has(a.highestRank || a.rankId)) continue;
+    else if (currentCategory === 'complying' && !(a.inTargetReport && (a.vp || 0) >= 100)) continue;
+    if (fRank !== 'all' && a.rankId !== fRank) continue;
+    if (fStatus !== 'all' && a.status !== fStatus) continue;
+    if (q) {
+      const hit = a.name.toLowerCase().includes(q)
+        || a.id.toLowerCase().includes(q)
+        || (a.leaderName && a.leaderName.toLowerCase().includes(q));
+      if (!hit) continue;
+    }
+    filtered.push(a);
   }
 
   // Paginación de alta velocidad para manejar organizaciones masivas
@@ -446,8 +479,8 @@ function renderAffiliatesPage() {
     </div>
 
     <div class="filter-bar">
-      <input type="search" placeholder="${t('search')}" value="${AppState.filters.search}"
-        oninput="AppState.filters.search=this.value; AppState.filters.page=1; navigateTo('affiliates')" style="min-width:220px; flex:1; max-width:300px;">
+      <input id="affSearchInput" type="search" placeholder="${t('search')}" value="${AppState.filters.search}"
+        oninput="handleAffSearch(this.value)" style="min-width:220px; flex:1; max-width:300px;">
       <select onchange="AppState.filters.rank=this.value; AppState.filters.page=1; navigateTo('affiliates')">
         <option value="all">${t('all')} ${es ? 'Rangos' : 'Ranks'}</option>
         ${rankOptions}
@@ -808,7 +841,7 @@ function renderLeadersPage() {
         <div><h1>${t('leaders')}</h1></div>
       </div>
       <div class="empty-state">
-        <div class="empty-icon">🏅</div>
+        <div class="empty-icon">${uiIcon('leaders', 38)}</div>
         <h3>${t('noData')}</h3>
         <p>${t('noDataDesc')}</p>
       </div>
@@ -1561,12 +1594,12 @@ function renderPredictionsPage() {
 
   if (!hasData) {
     return `
-      <div class="page-header"><div><h1>🔮 ${t('predictions')}</h1></div></div>
+      <div class="page-header"><div><h1 class="page-title-icon">${uiIcon('predictions', 24)} ${t('predictions')}</h1></div></div>
       <div class="empty-state">
-        <div class="empty-icon">🔮</div>
+        <div class="empty-icon">${uiIcon('predictions', 38)}</div>
         <h3>${t('noData')}</h3>
         <p>${t('noDataDesc')}</p>
-        <button class="btn btn-primary" onclick="navigateTo('import')">📥 ${t('importData')}</button>
+        <button class="btn btn-primary" onclick="navigateTo('import')">${uiIcon('import', 16)} ${t('importData')}</button>
       </div>
     `;
   }
@@ -1636,18 +1669,18 @@ function renderPredictionsPage() {
   return `
     <div class="page-header">
       <div>
-        <h1>🔮 ${t('predictions')}</h1>
+        <h1 class="page-title-icon">${uiIcon('predictions', 24)} ${t('predictions')}</h1>
         <p>${es ? 'Motor de pronóstico de avance de rango oficial 4Life. Prioriza únicamente a quienes cumplen los requisitos de un rango superior a su HighRank.' : 'Official 4Life AI rank progression engine. Focuses strictly on affiliates meeting criteria for ranks superior to HighRank.'}</p>
       </div>
       <div style="display:flex; gap:8px;">
-        <button class="btn btn-secondary btn-sm" onclick="exportPredictionsXlsx()">📊 Excel</button>
-        <button class="btn btn-secondary btn-sm" onclick="exportData()">📤 ${t('export')}</button>
+        <button class="btn btn-secondary btn-sm" onclick="exportPredictionsXlsx()">${uiIcon('table', 15)} Excel</button>
+        <button class="btn btn-secondary btn-sm" onclick="exportData()">${uiIcon('upload', 15)} ${t('export')}</button>
       </div>
     </div>
 
     <!-- Banner Informativo de Regla HighRank -->
     <div class="ai-insight slide-enter" style="margin-bottom:20px;">
-      <div class="ai-icon">🎯</div>
+      <div class="ai-icon">${uiIcon('target', 22)}</div>
       <div class="ai-text">
         <div class="ai-title">${es ? 'Regla Oficial de Calificación y Avance 4Life' : 'Official 4Life Advancement Rule'}</div>
         <div class="ai-desc">
@@ -2113,43 +2146,43 @@ function renderImportPage() {
   return `
     <div class="page-header">
       <div>
-        <h1>📥 ${es ? 'Importar y Procesar Datos' : 'Import and Process Data'}</h1>
+        <h1 class="page-title-icon">${uiIcon('import', 24)} ${es ? 'Importar y Procesar Datos' : 'Import and Process Data'}</h1>
         <p>${es
           ? 'Carga y procesa automáticamente los reportes mensuales de 4Life Colombia.'
           : 'Automatically load and process 4Life Colombia monthly reports.'}</p>
       </div>
     </div>
 
-    <!-- HERO: Ingesta Ultra-Rápida con Python (1 segundo) -->
-    <div class="card" style="border: 2px solid var(--primary); background: linear-gradient(135deg, rgba(var(--primary-rgb),.09), rgba(var(--accent-rgb),.04)); margin-bottom: 24px; position:relative; overflow:hidden;">
+    <!-- HERO: Ingesta Ultra-Rápida con Python -->
+    <div class="card" style="border: 1.5px solid rgba(108, 71, 255, 0.35); background: linear-gradient(135deg, rgba(108, 71, 255, 0.08), rgba(6, 214, 184, 0.05)); margin-bottom: 24px; position:relative; overflow:hidden;">
       <div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:16px;">
         <div style="flex:1; min-width:280px;">
-          <div style="display:flex; align-items:center; gap:8px; margin-bottom:8px;">
-            <span style="font-size:1.8rem;">⚡</span>
+          <div style="display:flex; align-items:center; gap:10px; margin-bottom:8px;">
+            <span class="kpi-glass-icon" style="width:40px; height:40px; border-radius:12px; background:var(--primary-bg); color:var(--primary);">${uiIcon('bolt', 20)}</span>
             <div>
               <div style="display:flex; align-items:center; gap:8px;">
                 <h3 style="margin:0; font-size:1.18rem; font-weight:800; color:var(--text-primary);">
                   ${es ? 'Ingesta Ultra-Rápida con Python' : 'Ultra-Fast Python Backend'}
                 </h3>
                 <span style="font-size:0.72rem; font-weight:800; background:var(--primary); color:#fff; padding:2px 8px; border-radius:999px;">
-                  1-2 SEGUNDOS
+                  ~7 SEGUNDOS
                 </span>
               </div>
               <div style="font-size:0.75rem; color:var(--text-muted); margin-top:2px;">
-                ${es ? 'Procesamiento en segundo plano en tu propio equipo' : 'Local background processing on your machine'}
+                ${es ? 'Procesamiento en segundo plano optimizado' : 'Optimized background processing'}
               </div>
             </div>
           </div>
 
           <p style="font-size:0.85rem; color:var(--text-secondary); margin:0 0 14px; line-height:1.45;">
             ${es
-              ? 'Detecta automáticamente los archivos <strong>Target Report</strong> y <strong>Distributor Performance</strong> (56.836 filas) en tu carpeta de Descargas o Escritorio, salta las filas de metadatos y genera la base de datos limpia sin congelar tu navegador.'
-              : 'Automatically detects <strong>Target Report</strong> and <strong>Distributor Performance</strong> (56,836 rows) in Downloads or Desktop, skips metadata rows, and generates clean database without browser freezing.'}
+              ? 'Detecta automáticamente los archivos <strong>Target Report</strong> y <strong>Distributor Performance</strong> (57 mil+ filas), salta las filas de metadatos y genera la base de datos compacta v7 sin congelar tu navegador.'
+              : 'Automatically detects <strong>Target Report</strong> and <strong>Distributor Performance</strong> (57k+ rows), skips metadata rows, and generates compact v7 dataset without browser freezing.'}
           </p>
 
-          <div id="serverDetectedBox" style="padding:10px 14px; background:var(--bg-card); border:1px solid var(--border); border-radius:var(--radius-md); font-size:0.82rem; margin-bottom:14px;">
-            <div id="serverDetectedLabel" style="color:var(--text-muted); font-size:0.75rem; font-weight:600; margin-bottom:4px;">
-              📁 ${es ? 'ARCHIVOS DETECTADOS EN EL SERVIDOR:' : 'FILES DETECTED ON SERVER:'}
+          <div id="serverDetectedBox" style="padding:10px 14px; background:var(--glass-bg-strong); border:1px solid var(--border); border-radius:var(--radius-md); font-size:0.82rem; margin-bottom:14px;">
+            <div id="serverDetectedLabel" style="color:var(--text-muted); font-size:0.75rem; font-weight:600; margin-bottom:4px; display:flex; align-items:center; gap:6px;">
+              ${uiIcon('folder', 14)} ${es ? 'ARCHIVOS DETECTADOS EN EL SERVIDOR:' : 'FILES DETECTED ON SERVER:'}
             </div>
             <div id="detectedTargetName" style="color:var(--accent); font-weight:600; margin-bottom:2px;">
               🎯 Target Report: <span style="font-weight:400; color:var(--text-secondary);">${es ? 'Buscando...' : 'Searching...'}</span>
@@ -2162,11 +2195,11 @@ function renderImportPage() {
         </div>
 
         <div style="display:flex; flex-direction:column; gap:10px; align-items:flex-end;">
-          <button id="btnProcessServer" class="btn btn-primary" onclick="triggerServerProcess()" style="padding:12px 24px; font-weight:800; font-size:0.95rem; box-shadow:0 4px 14px rgba(var(--primary-rgb),.25);">
-            ⚡ ${es ? 'Procesar Archivos del Mes' : 'Process Monthly Files'}
+          <button id="btnProcessServer" class="btn btn-primary" onclick="triggerServerProcess()" style="padding:12px 24px; font-weight:800; font-size:0.95rem;">
+            ${uiIcon('bolt', 16)} ${es ? 'Procesar Archivos del Mes' : 'Process Monthly Files'}
           </button>
           <button class="btn btn-secondary btn-sm" onclick="loadServerDatasetDirectly()">
-            🔄 ${es ? 'Cargar Dataset Existente' : 'Load Existing Dataset'}
+            ${uiIcon('refresh', 14)} ${es ? 'Cargar Dataset Existente' : 'Load Existing Dataset'}
           </button>
         </div>
       </div>
@@ -2182,7 +2215,7 @@ function renderImportPage() {
          ondragover="event.preventDefault();this.classList.add('dragover')"
          ondragleave="this.classList.remove('dragover')"
          ondrop="event.preventDefault();this.classList.remove('dragover');iaUploadFiles(event.dataTransfer.files)">
-      <div class="upload-icon">📤</div>
+      <div class="upload-icon">${uiIcon('upload', 36)}</div>
       <div class="upload-text">${es ? 'Suelta aquí el Target Report y el Distributor Performance' : 'Drop the Target Report and Distributor Performance here'}</div>
       <div class="upload-hint">${es ? 'Los reconozco por su contenido, los guardo en tu equipo y los proceso solos. También puedes hacer clic para elegirlos.' : 'Detected by content, saved locally and processed automatically. Click to browse.'}</div>
     </div>
@@ -2341,7 +2374,11 @@ async function pollServerStatus() {
       const ds = data.dataset || {};
       if (ds.exists && ds.activeMonth) {
         const totalP = ds.stats && ds.stats.activeFilteredAffiliates ? Number(ds.stats.activeFilteredAffiliates).toLocaleString('es-CO') : '';
-        dsBox.innerHTML = `📦 ${es ? 'Dataset ya guardado en el servidor' : 'Dataset already saved on server'}: <strong style="color:var(--success);">${ds.activeMonth}</strong>${totalP ? ` · ${totalP} ${es ? 'personas' : 'people'}` : ''}`;
+        const whenTxt = ds.generatedAt ? new Date(ds.generatedAt).toLocaleString(es ? 'es-CO' : 'en-US', { dateStyle: 'medium', timeStyle: 'short' }) : '';
+        const whoTxt = ds.updatedBy ? (ds.updatedBy === 'local' ? (es ? 'equipo local' : 'local') : ds.updatedBy) : '';
+        const srcTxt = ds.importedFrom || [ds.targetFile, ds.dpFile].filter(Boolean).join(' + ');
+        const extra = [whenTxt, whoTxt ? `${es ? 'por' : 'by'} ${whoTxt}` : '', srcTxt].filter(Boolean).map(x => String(x).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))).join(' · ');
+        dsBox.innerHTML = `📦 ${es ? 'Dataset ya guardado en el servidor' : 'Dataset already saved on server'}: <strong style="color:var(--success);">${ds.activeMonth}</strong>${totalP ? ` · ${totalP} ${es ? 'personas' : 'people'}` : ''}${extra ? `<div style="margin-top:2px; font-size:0.73rem; color:var(--text-muted);">🕒 ${extra}</div>` : ''}`;
       } else {
         dsBox.textContent = es ? '📦 Aún no hay dataset guardado en el servidor: sube ambos reportes abajo.' : '📦 No saved dataset yet: upload both reports below.';
       }
@@ -2886,14 +2923,33 @@ function formatMonthLong(monthStr) {
   return `${formatMonthShort(monthStr)} ${year}`;
 }
 
+let _searchTimer = null;
+function handleAffSearch(query) {
+  AppState.filters.search = query;
+  AppState.filters.page = 1;
+  clearTimeout(_searchTimer);
+  _searchTimer = setTimeout(() => {
+    const contentArea = document.getElementById('contentArea');
+    if (contentArea && AppState.currentPage === 'affiliates') {
+      contentArea.innerHTML = renderAffiliatesPage();
+      const inp = document.getElementById('affSearchInput');
+      if (inp) { inp.focus(); inp.setSelectionRange(query.length, query.length); }
+    }
+  }, 140);
+}
+
 function handleGlobalSearch(query) {
   AppState.filters.search = query;
-  if (AppState.currentPage !== 'affiliates' && query.length >= 2) {
-    navigateTo('affiliates');
-  } else if (AppState.currentPage === 'affiliates') {
-    const contentArea = document.getElementById('contentArea');
-    contentArea.innerHTML = renderAffiliatesPage();
-  }
+  AppState.filters.page = 1;
+  clearTimeout(_searchTimer);
+  _searchTimer = setTimeout(() => {
+    if (AppState.currentPage !== 'affiliates' && query.length >= 2) {
+      navigateTo('affiliates');
+    } else if (AppState.currentPage === 'affiliates') {
+      const contentArea = document.getElementById('contentArea');
+      if (contentArea) contentArea.innerHTML = renderAffiliatesPage();
+    }
+  }, 140);
 }
 
 function toggleMobileSidebar(forceState = null) {

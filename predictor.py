@@ -17,7 +17,6 @@ Que hace (en vez del promedio simple de requisitos):
 import json
 import math
 import os
-from statistics import pstdev
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_FILE = os.path.join(BASE_DIR, 'config', 'complexity.json')
@@ -48,31 +47,49 @@ def load_config():
         return {}
 
 
+_SQRT2 = math.sqrt(2.0)
+_SQRT_K = [math.sqrt(k) for k in range(MAX_K + 1)]
+_DRIFT_W = {n: tuple(0.8 ** (n - 1 - i) for i in range(n)) for n in range(1, 8)}
+_DRIFT_WSUM = {n: sum(w) for n, w in _DRIFT_W.items()}
+
+
 def _phi(z):
-    return 0.5 * (1.0 + math.erf(z / math.sqrt(2.0)))
+    return 0.5 * (1.0 + math.erf(z / _SQRT2))
 
 
 def drift_series(series):
     """series cronologica (antigua -> reciente). Devuelve (deriva mensual, volatilidad)."""
-    s = [float(x or 0) for x in series[-7:]]
-    if len(s) < 2:
+    tail = series[-7:]
+    m = len(tail)
+    if m < 2:
         return 0.0, 0.0
-    diffs = [s[i] - s[i - 1] for i in range(1, len(s))]
+    s0 = float(tail[0] or 0)
+    diffs = []
+    for x in tail[1:]:
+        s1 = float(x or 0)
+        diffs.append(s1 - s0)
+        s0 = s1
     n = len(diffs)
-    w = [0.8 ** (n - 1 - i) for i in range(n)]
-    v = sum(d * wi for d, wi in zip(diffs, w)) / sum(w)
-    sig = pstdev(diffs) if n >= 2 else abs(diffs[0]) * 0.5
+    w = _DRIFT_W.get(n) or [0.8 ** (n - 1 - i) for i in range(n)]
+    wsum = _DRIFT_WSUM.get(n) or sum(w)
+    v = sum(d * wi for d, wi in zip(diffs, w)) / wsum
+    if n >= 2:
+        mean_d = sum(diffs) / n
+        sig = math.sqrt(sum((d - mean_d) * (d - mean_d) for d in diffs) / n)
+    else:
+        sig = abs(diffs[0]) * 0.5
     return v, sig
 
 
-def p_volume(current, required, series, k):
+def p_volume(current, required, series, k, drift=None):
     """P(valor >= required en el cierre k) con paseo aleatorio con deriva."""
     if required <= 0:
         return 1.0
     if k <= 0:
         return 1.0 if current >= required else 0.0
-    v, sig = drift_series(series)
-    sd = max(sig, 0.04 * required) * math.sqrt(k)
+    v, sig = drift if drift is not None else drift_series(series)
+    sk = _SQRT_K[k] if k <= MAX_K else math.sqrt(k)
+    sd = max(sig, 0.04 * required) * sk
     mu = current + v * k
     return _phi((mu - required) / sd)
 
@@ -95,11 +112,16 @@ def p_count(have, need, rate, k, hold):
     return max(0.0, min(1.0, 1.0 - cdf))
 
 
-def p_vp(vp_now, vp_series, k):
-    """P(VP>=100 en el cierre): consistencia suavizada; si ya califica se favorece."""
-    s = [float(x or 0) for x in vp_series[-6:]] or [float(vp_now or 0)]
-    ok = sum(1 for x in s if x >= 100)
-    cons = (ok + 1.0) / (len(s) + 2.0)
+def _vp_cons(vp_now, vp_series):
+    tail = vp_series[-6:]
+    if not tail:
+        ok = 1 if (vp_now or 0) >= 100 else 0
+        return (ok + 1.0) / 3.0
+    ok = sum(1 for x in tail if (x or 0) >= 100)
+    return (ok + 1.0) / (len(tail) + 2.0)
+
+
+def _p_vp_val(vp_now, cons, k):
     if k <= 0:
         return 1.0 if vp_now >= 100 else 0.0
     if vp_now >= 100:
@@ -107,10 +129,15 @@ def p_vp(vp_now, vp_series, k):
     return cons * 0.85
 
 
-def activity_factor(vp_series, lp3_series):
-    s = [float(x or 0) for x in vp_series[-6:]]
-    cons = (sum(1 for x in s if x >= 100) / len(s)) if s else 0.5
-    v, _ = drift_series(lp3_series)
+def p_vp(vp_now, vp_series, k):
+    """P(VP>=100 en el cierre): consistencia suavizada; si ya califica se favorece."""
+    return _p_vp_val(vp_now, _vp_cons(vp_now, vp_series), k)
+
+
+def activity_factor(vp_series, lp3_series, d_lp3=None):
+    tail = vp_series[-6:]
+    cons = (sum(1 for x in tail if (x or 0) >= 100) / len(tail)) if tail else 0.5
+    v, _ = d_lp3 if d_lp3 is not None else drift_series(lp3_series)
     last = float(lp3_series[-1] or 0) if lp3_series else 0.0
     growth = (v / last) if last > 0 else 0.0
     f = 0.6 + 0.8 * cons + max(-0.2, min(0.3, growth))
@@ -158,12 +185,17 @@ def _auc(scores, labels):
     return (rank_sum - len(pos) * (len(pos) + 1) / 2.0) / (len(pos) * len(neg))
 
 
-def volume_probability(spec, vp, lp3, ov, vp_s, lp3_s, ov_s, k):
-    p = p_vp(vp, vp_s, k) if spec['req_lp'] > 0 else 1.0
+def volume_probability(spec, vp, lp3, ov, vp_s, lp3_s, ov_s, k, stats=None):
+    if stats is not None:
+        d_lp3, d_ov, vp_cons = stats
+        p = _p_vp_val(vp, vp_cons, k) if spec['req_lp'] > 0 else 1.0
+    else:
+        d_lp3 = d_ov = None
+        p = p_vp(vp, vp_s, k) if spec['req_lp'] > 0 else 1.0
     if spec['req_lvl3_glp'] > 0:
-        p *= p_volume(lp3, spec['req_lvl3_glp'], lp3_s, k)
+        p *= p_volume(lp3, spec['req_lvl3_glp'], lp3_s, k, drift=d_lp3)
     if spec['req_org_lp'] > 0:
-        p *= p_volume(ov, spec['req_org_lp'], ov_s, k)
+        p *= p_volume(ov, spec['req_org_lp'], ov_s, k, drift=d_ov)
     return p
 
 
@@ -179,20 +211,22 @@ def _clip(x, lo, hi):
     return max(lo, min(hi, x))
 
 
-def build_features(spec, peak, vp, lp3, ov, vp_s, lp3_s, ov_s, h):
+def build_features(spec, peak, vp, lp3, ov, vp_s, lp3_s, ov_s, h, stats=None):
     req3, reqo = spec['req_lvl3_glp'], spec['req_org_lp']
     prog3 = min(lp3 / req3, 1.0) if req3 > 0 else min(lp3 / 1500.0, 1.0)
     progo = min(ov / reqo, 1.0) if reqo > 0 else min(ov / 30000.0, 1.0)
-    v3, s3 = drift_series(lp3_s)
-    vo, _so = drift_series(ov_s)
-    sc = [float(x or 0) for x in vp_s[-6:]] or [0.0]
-    cons = (sum(1 for x in sc if x >= 100) + 1.0) / (len(sc) + 2.0)
+    if stats is not None:
+        (v3, s3), (vo, _so), cons = stats
+    else:
+        v3, s3 = drift_series(lp3_s)
+        vo, _so = drift_series(ov_s)
+        cons = _vp_cons(vp, vp_s)
     return [
         prog3, progo, math.log1p(max(lp3, 0)) / 10.0, math.log1p(max(ov, 0)) / 14.0,
         1.0 if vp >= 100 else 0.0, cons,
         _clip(v3 / max(lp3, 50.0), -1, 1), _clip(vo / max(ov, 200.0), -1, 1),
         _clip(s3 / max(lp3, 50.0), 0, 2),
-        volume_probability(spec, vp, lp3, ov, vp_s, lp3_s, ov_s, h),
+        volume_probability(spec, vp, lp3, ov, vp_s, lp3_s, ov_s, h, stats=stats),
         min(vp, 300.0) / 300.0,
         1.0 if peak == 0 else 0.0, 1.0 if peak == 1 else 0.0, 1.0 if peak == 2 else 0.0,
         1.0 if 3 <= peak <= 5 else 0.0,
@@ -419,7 +453,11 @@ def forecast_affiliate(aff, target_spec, count_legs_fn, cfg, models, structural_
     vp_s = [h['vp'] for h in hist_chrono] + [vp]
     lp3_s = [h['lp3'] for h in hist_chrono] + [lp3]
     ov_s = [h['ov'] for h in hist_chrono] + [ov]
-    act = activity_factor(vp_s, lp3_s)
+    d_lp3 = drift_series(lp3_s)
+    d_ov = drift_series(ov_s)
+    vp_cons = _vp_cons(vp, vp_s)
+    stats = (d_lp3, d_ov, vp_cons)
+    act = activity_factor(vp_s, lp3_s, d_lp3=d_lp3)
 
     reqs = []   # detalle por requisito
     fns = []    # funciones p(k)
@@ -438,17 +476,17 @@ def forecast_affiliate(aff, target_spec, count_legs_fn, cfg, models, structural_
     # VP
     if target_spec['req_lp'] > 0:
         add('vp', 'VP personal', vp, target_spec['req_lp'],
-            lambda k: p_vp(vp, vp_s, k), 0.5 if vp < target_spec['req_lp'] else 0, 1, 'LP')
+            (lambda k, c=vp_cons: _p_vp_val(vp, c, k)), 0.5 if vp < target_spec['req_lp'] else 0, 1, 'LP')
 
     # LP 3 niveles / OV
-    for key, label, cur, req, series in (
-        ('lp3', 'LP 3 niveles', lp3, target_spec['req_lvl3_glp'], lp3_s),
-        ('ov', 'OV organizacional', ov, target_spec['req_org_lp'], ov_s),
+    for key, label, cur, req, series, dr in (
+        ('lp3', 'LP 3 niveles', lp3, target_spec['req_lvl3_glp'], lp3_s, d_lp3),
+        ('ov', 'OV organizacional', ov, target_spec['req_org_lp'], ov_s, d_ov),
     ):
         if req > 0:
-            v, _ = drift_series(series)
+            v, _ = dr
             months = None if cur >= req else ((req - cur) / v if v > 0 else None)
-            add(key, label, cur, req, (lambda k, c=cur, r=req, s=series: p_volume(c, r, s, k)),
+            add(key, label, cur, req, (lambda k, c=cur, r=req, s=series, d=dr: p_volume(c, r, s, k, drift=d)),
                 months, _complexity_from_months(months), 'LP')
 
     # Estructurales
@@ -502,9 +540,8 @@ def forecast_affiliate(aff, target_spec, count_legs_fn, cfg, models, structural_
 
     # Requalificar (por debajo de su HighRank)
     if requalify_spec is not None:
-        rq = []
-        for k in range(0, MAX_K + 1):
-            rq.append(volume_probability(requalify_spec, vp, lp3, ov, vp_s, lp3_s, ov_s, k))
+        rq = [volume_probability(requalify_spec, vp, lp3, ov, vp_s, lp3_s, ov_s, k, stats=stats)
+              for k in range(0, MAX_K + 1)]
         joint = [j * r for j, r in zip(joint, rq)]
 
     cum = []
@@ -526,7 +563,7 @@ def forecast_affiliate(aff, target_spec, count_legs_fn, cfg, models, structural_
         peak = current_peak_order if current_peak_order is not None else (target_spec['order'] - 1)
         ps = {}
         for h in (1, 3, 6):
-            x = build_features(target_spec, peak, vp, lp3, ov, vp_s, lp3_s, ov_s, h)
+            x = build_features(target_spec, peak, vp, lp3, ov, vp_s, lp3_s, ov_s, h, stats=stats)
             ps[h] = predict_logistic(models[str(h)], x)
         ml = interp_curve(ps[1], ps[3], ps[6])
         expo = cfg.get('structureExponent', 0.5)
@@ -536,7 +573,7 @@ def forecast_affiliate(aff, target_spec, count_legs_fn, cfg, models, structural_
             if structural_known:
                 f *= struct_cum[k] ** expo
             if requalify_spec is not None:
-                f *= volume_probability(requalify_spec, vp, lp3, ov, vp_s, lp3_s, ov_s, k) ** expo
+                f *= rq[k] ** expo
             final.append(max(0.0, min(0.99, f)))
     else:
         final = [min(0.99, c) for c in cum]

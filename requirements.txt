@@ -1,5 +1,5 @@
-xlrd>=2.0
-pyxlsb>=1.0
-numpy>=1.26   # solo para ENTRENAR el modelo (el pronóstico no lo necesita)
+xlrd>=2.0          # respaldo para .xls/.xls.gz sin convertir en navegador
+pyxlsb>=1.0        # respaldo para .xlsb/.xlsb.gz sin convertir en navegador
 pymongo[srv]>=4.6  # driver MongoDB Atlas + soporte mongodb+srv:// (dnspython)
 certifi>=2024.2.2  # certificados TLS actualizados para Atlas en Python 3.12+
+# Para reentrenar modelos localmente con backtest (en Vercel se usa config/trained_models.json): pip install numpy>=1.26

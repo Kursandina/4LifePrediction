@@ -161,12 +161,12 @@ function renderDashboard() {
   const hasData = store.affiliates.length > 0;
   if (!hasData) {
     return `
-      <div class="page-header"><div><h1>${getGreeting()} 👋</h1><p>${t('dashboardSubtitle')}</p></div></div>
+      <div class="page-header"><div><h1>${getGreeting()}</h1><p>${t('dashboardSubtitle')}</p></div></div>
       <div class="empty-state">
-        <div class="empty-icon">🔮</div><h3>${t('noData')}</h3><p>${t('noDataDesc')}</p>
+        <div class="empty-icon">${uiIcon('predictions', 38)}</div><h3>${t('noData')}</h3><p>${t('noDataDesc')}</p>
         <div style="display:flex; gap:12px; justify-content:center; flex-wrap:wrap;">
-          <button class="btn btn-primary" onclick="navigateTo('import')">📥 ${t('importData')}</button>
-          <button class="btn btn-secondary" onclick="loadDemo()">🎲 ${dbL('Cargar Demo (6 meses)', 'Load Demo (6 months)')}</button>
+          <button class="btn btn-primary" onclick="navigateTo('import')">${uiIcon('import', 16)} ${t('importData')}</button>
+          <button class="btn btn-secondary" onclick="loadDemo()">${uiIcon('sparkles', 16)} ${dbL('Cargar Demo (6 meses)', 'Load Demo (6 months)')}</button>
         </div>
       </div>`;
   }
@@ -184,17 +184,17 @@ function renderDashboard() {
         <div class="kpi-label">${dbL('Activos último mes cerrado', 'Active, last closed month')} · ${dbMonthShort(lastMonth)}</div>
         <div class="kpi-value">${dbFmt(net.active[nLast])}</div>
         <div class="kpi-change">${dbDelta(net.active[nLast], net.active[nLast - 1])}</div>
-      </div><div class="kpi-glass-icon">👥</div>
+      </div><div class="kpi-glass-icon">${uiIcon('affiliates', 22)}</div>
     </div>
     <div class="kpi-card">
       <div class="kpi-body">
         <div class="kpi-label">${dbL('Retención mensual', 'Monthly retention')}</div>
         <div class="kpi-value">${net.retention[nLast]}%</div>
         <div class="kpi-change">${dbL('de los activos del mes anterior siguen activos', 'of last month\'s active are still active')}</div>
-      </div><div class="kpi-glass-icon" style="background:var(--teal-bg); color:var(--teal);">🛡️</div>
+      </div><div class="kpi-glass-icon" style="background:var(--teal-bg); color:var(--teal);">${uiIcon('shield', 22)}</div>
     </div>` : `
-    <div class="kpi-card gradient-violet"><div class="kpi-body"><div class="kpi-label">${dbL('Afiliados en seguimiento', 'Tracked affiliates')}</div><div class="kpi-value">${dbFmt(store.affiliates.length)}</div></div><div class="kpi-glass-icon">👥</div></div>
-    <div class="kpi-card"><div class="kpi-body"><div class="kpi-label">${dbL('Activos (VP ≥ 100)', 'Active (PV ≥ 100)')}</div><div class="kpi-value">${dbFmt(store.affiliates.filter(a => (a.vp || 0) >= 100).length)}</div></div><div class="kpi-glass-icon">⚡</div></div>`;
+    <div class="kpi-card gradient-violet"><div class="kpi-body"><div class="kpi-label">${dbL('Afiliados en seguimiento', 'Tracked affiliates')}</div><div class="kpi-value">${dbFmt(store.affiliates.length)}</div></div><div class="kpi-glass-icon">${uiIcon('affiliates', 22)}</div></div>
+    <div class="kpi-card"><div class="kpi-body"><div class="kpi-label">${dbL('Activos (VP ≥ 100)', 'Active (PV ≥ 100)')}</div><div class="kpi-value">${dbFmt(store.affiliates.filter(a => (a.vp || 0) >= 100).length)}</div></div><div class="kpi-glass-icon">${uiIcon('bolt', 22)}</div></div>`;
 
   const kpis = `
     <div class="kpi-grid">
@@ -204,14 +204,14 @@ function renderDashboard() {
           <div class="kpi-label">${dbL('Cierran rango este mes (Target)', 'Ranking up this month (Target)')}</div>
           <div class="kpi-value">${fs.readyNow.length}</div>
           <div class="kpi-change">+${fs.nextMonth.length} ${dbL('con ≥ 50% el próximo mes', 'with ≥ 50% next month')}</div>
-        </div><div class="kpi-glass-icon">🚀</div>
+        </div><div class="kpi-glass-icon">${uiIcon('trendUp', 22)}</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-body">
           <div class="kpi-label">${dbL('Avances esperados (3 meses)', 'Expected advances (3 mo)')}</div>
           <div class="kpi-value">${fs.expected3.toFixed(1)}</div>
           <div class="kpi-change">${dbL('Suma de probabilidades; solo afiliados del Target (con requisitos verificables)', 'Sum of probabilities; Target affiliates only (verifiable requirements)')}</div>
-        </div><div class="kpi-glass-icon" style="background:var(--amber-bg); color:var(--amber);">🎯</div>
+        </div><div class="kpi-glass-icon" style="background:var(--amber-bg); color:var(--amber);">${uiIcon('target', 22)}</div>
       </div>
     </div>`;
 
@@ -240,7 +240,7 @@ function renderDashboard() {
   const topBn = Object.entries(bnCount).filter(([k]) => k !== 'ok').sort((a, b) => b[1] - a[1])[0];
   const insight = `
     <div class="ai-insight slide-enter">
-      <div class="ai-icon">📊</div>
+      <div class="ai-icon">${uiIcon('dashboard', 22)}</div>
       <div class="ai-text">
         <div class="ai-title">${dbL('Lectura rápida de la red', 'Network at a glance')}</div>
         <div class="ai-desc">
@@ -253,9 +253,8 @@ function renderDashboard() {
     </div>`;
 
   // ── Evolución de la red
-  const evolution = net ? `
-    <div class="grid-2-1">
-      <div class="card">
+  const evolutionCards = net ? `
+      <div class="card bento-span-2">
         <div class="card-header">
           <div>
             <div class="card-title" id="dbTrendTitle">${dbL(DB_METRICS[DB.metric].es, DB_METRICS[DB.metric].en)}</div>
@@ -279,8 +278,7 @@ function renderDashboard() {
         </div>
         ${dbFlowSvg()}
         ${dbSrc('flow')}
-      </div>
-    </div>` : '';
+      </div>` : '';
 
   // ── Estructura de rangos + departamentos
   const rankItems = net ? RANKS.filter(r => r.level >= 1 && net.rankLatest[r.id]).map(r => ({
@@ -288,8 +286,7 @@ function renderDashboard() {
     color: r.color, sub: dbPct(net.rankLatest[r.id], net.active[nLast]) + '%',
   })) : [];
   const prefN = net ? (net.rankLatest.preferred_customer || 0) : 0;
-  const structure = net ? `
-    <div class="grid-2">
+  const structureCards = net ? `
       <div class="card">
         <div class="card-header"><div>
           <div class="card-title">${dbL('Rangos de los afiliados activos', 'Active affiliates by rank')}</div>
@@ -311,8 +308,7 @@ function renderDashboard() {
         </div>
         <div id="dbMap" class="db-map"><div style="padding:40px; text-align:center; color:var(--text-muted);">${dbL('Cargando mapa…', 'Loading map…')}</div></div>
         ${dbSrc('dept')}
-      </div>
-    </div>` : '';
+      </div>` : '';
 
   // ── Pronóstico: histograma, complejidad, cuellos de botella
   const buckets = [
@@ -334,8 +330,7 @@ function renderDashboard() {
     return { label: (bnNames[k] || k).replace(/^./, c => c.toUpperCase()), value: v, color: bnColors[k] || '#6C47FF', sub: m != null ? `~${m} ${dbL('meses', 'mo')}` : '' };
   });
 
-  const forecastRow = `
-    <div class="grid-3">
+  const forecastCards = `
       <div class="card">
         <div class="card-header"><div>
           <div class="card-title">${dbL('Probabilidad de avanzar (3 meses)', 'Advance probability (3 mo)')}</div>
@@ -356,8 +351,7 @@ function renderDashboard() {
           <div class="card-subtitle">${dbL('Requisito cuello de botella · meses típicos para cerrarlo', 'Bottleneck requirement · typical months to close it')}</div>
         </div></div>
         ${dbHBars(bnItems)}${dbSrc('bottleneck')}
-      </div>
-    </div>`;
+      </div>`;
 
   // ── Riesgo de caída
   const churnAll = store.affiliates.filter(a => a.churn);
@@ -373,8 +367,7 @@ function renderDashboard() {
   const cm = store.forecastModel && store.forecastModel.churn;
   const topRisk = [...valuableOpen].filter(a => a.churn.risk >= 40)
     .sort((x, y) => (y.churn.risk * y.churn.avgVP3) - (x.churn.risk * x.churn.avgVP3)).slice(0, 6);
-  const churnRow = churnAll.length ? `
-    <div class="grid-2">
+  const churnCards = churnAll.length ? `
       <div class="card">
         <div class="card-header"><div>
           <div class="card-title">${dbL('Riesgo de caída este mes', 'Drop-off risk this month')}</div>
@@ -402,10 +395,9 @@ function renderDashboard() {
                 <div class="spark-sub"><span>${rank.icon} ${getRankName(rank.id)}</span><span>·</span><span>${dbL('prom. 3m', 'avg 3m')} ${a.churn.avgVP3} VP</span></div></div>
               <div class="spark-score"><strong style="color:${a.churn.risk >= 60 ? 'var(--danger)' : 'var(--amber)'}">${Math.round(a.churn.risk)}%</strong><span>${dbL('riesgo', 'risk')}</span></div>
             </div>`;
-          }).join('') : `<div style="padding:24px; text-align:center; color:var(--text-muted);">${dbL('Sin afiliados valiosos en riesgo alto 🎉', 'No valuable affiliates at high risk 🎉')}</div>`}
+          }).join('') : `<div style="padding:24px; text-align:center; color:var(--text-muted);">${dbL('Sin afiliados valiosos en riesgo alto', 'No valuable affiliates at high risk')}</div>`}
         </div>
-      </div>
-    </div>` : '';
+      </div>` : '';
 
   // ── Pipeline por rango objetivo
   const byTarget = {};
@@ -458,29 +450,73 @@ function renderDashboard() {
   const leaders = `
     <div class="card">
       <div class="card-header">
-        <div><div class="card-title">🏅 ${t('leaders')}</div><div class="card-subtitle">${t('networkOverview')}</div></div>
+        <div><div class="card-title" style="display:flex; align-items:center; gap:7px;">${uiIcon('leaders', 18)} ${t('leaders')}</div><div class="card-subtitle">${t('networkOverview')}</div></div>
         <button class="btn btn-ghost btn-sm" onclick="navigateTo('leaders')">${t('viewAll')}</button>
       </div>
       ${dbSrc('leaders')}
       <div class="grid-leaders">${renderLeadersList()}</div>
     </div>`;
 
-  if (typeof setTimeout === 'function' && typeof document !== 'undefined') setTimeout(dbDrawMap, 0);
+  if (typeof setTimeout === 'function' && typeof document !== 'undefined') {
+    setTimeout(dbDrawMap, 0);
+    setTimeout(dbLayoutMasonry, 0);
+  }
   return `
     <div class="page-header">
-      <div><h1>${getGreeting()} 👋</h1><p>${t('dashboardSubtitle')}</p></div>
-      <button class="btn btn-primary btn-sm" onclick="navigateTo('import')">📥 ${t('importData')}</button>
+      <div><h1>${getGreeting()}</h1><p>${t('dashboardSubtitle')}</p></div>
+      <button class="btn btn-primary btn-sm" onclick="navigateTo('import')">${uiIcon('import', 15)} ${t('importData')}</button>
     </div>
     ${kpis}
     ${dbSrc('kpis')}
     ${curPanel}
     ${insight}
-    ${evolution}
-    ${forecastRow}
-    ${churnRow}
-    <div class="grid-2">${pipelineCard}${opp}</div>
-    ${structure}
+    <div class="bento-masonry" id="dbMasonry">
+      ${evolutionCards}
+      ${forecastCards}
+      ${churnCards}
+      ${pipelineCard}
+      ${opp}
+      ${structureCards}
+    </div>
     ${leaders}`;
+}
+
+let _dbMasonryObs = null;
+let _dbMasonryRaf = null;
+function dbLayoutMasonry() {
+  if (typeof document === 'undefined' || typeof window === 'undefined') return;
+  const grid = document.getElementById('dbMasonry');
+  if (!grid || !grid.children) return;
+  const measure = () => {
+    if (!grid.isConnected) return;
+    if (window.innerWidth <= 860) {
+      for (const el of grid.children) {
+        if (el.style.gridRowEnd) el.style.gridRowEnd = '';
+      }
+      return;
+    }
+    const cs = window.getComputedStyle(grid);
+    const rowH = parseFloat(cs.getPropertyValue('grid-auto-rows')) || 8;
+    const gap = parseFloat(cs.getPropertyValue('row-gap')) || 18;
+    for (const el of grid.children) {
+      const prev = el.style.gridRowEnd;
+      el.style.gridRowEnd = 'auto';
+      const h = el.getBoundingClientRect().height;
+      const span = Math.max(1, Math.ceil((h + gap) / (rowH + gap)));
+      const next = `span ${span}`;
+      el.style.gridRowEnd = prev === next ? prev : next;
+    }
+  };
+  const schedule = () => {
+    if (_dbMasonryRaf) cancelAnimationFrame(_dbMasonryRaf);
+    _dbMasonryRaf = requestAnimationFrame(measure);
+  };
+  measure();
+  if (typeof ResizeObserver !== 'undefined') {
+    if (_dbMasonryObs) _dbMasonryObs.disconnect();
+    _dbMasonryObs = new ResizeObserver(schedule);
+    for (const el of grid.children) _dbMasonryObs.observe(el);
+  }
 }
 
 // Las gráficas son SVG/HTML en línea: no hay nada que dibujar después de insertar la página.

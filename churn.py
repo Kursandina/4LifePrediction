@@ -92,7 +92,10 @@ def run_churn_backtest(dp_history, rank_by_id):
     valid = [r for r in rows if r[0] >= split]
     metrics = {'samples': len(rows), 'monthsUsed': n_months}
     if len(train) >= 300 and len(valid) >= 100:
-        m = predictor.train_logistic([r[1] for r in train], [r[2] for r in train])
+        try:
+            m = predictor.train_logistic([r[1] for r in train], [r[2] for r in train])
+        except ImportError:
+            return {'metrics': {'note': 'numpy no instalado'}, 'model': None}
         ps = [predictor.predict_logistic(m, r[1]) for r in valid]
         ys = [r[2] for r in valid]
         base = sum(ys) / len(ys)
@@ -117,7 +120,10 @@ def run_churn_backtest(dp_history, rank_by_id):
             'brier': round(brier, 4), 'brierNaive': round(brier_naive, 4),
             'top10pctCapturesDrops': round(caught * 100, 1), 'calibration': calib,
         })
-    final = predictor.train_logistic([r[1] for r in rows], [r[2] for r in rows])
+    try:
+        final = predictor.train_logistic([r[1] for r in rows], [r[2] for r in rows])
+    except ImportError:
+        return {'metrics': {'note': 'numpy no instalado'}, 'model': None}
     return {'metrics': metrics, 'model': final}
 
 

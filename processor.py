@@ -325,18 +325,24 @@ def clean_rank(val):
     return RANK_NAME_MAP.get(key, 'affiliate')
 
 def clean_num(val):
-    if val is None or val == '':
+    if val is None or val == '' or val == '0':
         return 0.0
+    if isinstance(val, (int, float)):
+        return float(val)
     s = str(val).strip()
-    if not s or s.lower() == 'none':
+    if not s or s == '0' or s == 'None' or s == 'none':
         return 0.0
-    if '.' in s and ',' in s:
-        s = s.replace('.', '').replace(',', '.')
-    elif ',' in s:
-        s = s.replace(',', '.')
+    if ',' in s:
+        if '.' in s:
+            if s.rfind('.') > s.rfind(','):
+                s = s.replace(',', '')       # Formato US: 1,234.56 -> 1234.56
+            else:
+                s = s.replace('.', '').replace(',', '.')  # Formato CO/EU: 1.234,56 -> 1234.56
+        else:
+            s = s.replace(',', '.')
     try:
         return float(s)
-    except:
+    except ValueError:
         return 0.0
 
 def clean_id(val):
@@ -789,7 +795,7 @@ def process_target_report(file_path):
         _enc = _detect_text_encoding(file_path, is_gz)
         opener = (lambda p: gzip.open(p, 'rt', encoding=_enc, errors='replace')) if is_gz else (lambda p: open(p, 'r', encoding=_enc, errors='replace'))
         with opener(file_path) as f:
-            first_lines = [f.readline() for _ in range(5)]
+            first_lines = [f.readline() for _ in range(25)]
             sample = "".join(first_lines)
             delimiter = ';' if sample.count(';') > sample.count(',') else ','
 
@@ -918,7 +924,7 @@ def process_distributor_performance(file_path):
 
         opener_tx = (lambda p: gzip.open(p, 'rt', encoding=encoding, errors='replace')) if is_gz else (lambda p: open(p, 'r', encoding=encoding, errors='replace'))
         with opener_tx(file_path) as f:
-            first_lines = [f.readline() for _ in range(8)]
+            first_lines = [f.readline() for _ in range(25)]
             sample = "".join(first_lines)
             delimiter = ';' if sample.count(';') > sample.count(',') else ','
 
@@ -1438,6 +1444,50 @@ def attach_forecast(aff, eval_res, hist_chrono, structural_known, cfg, curve):
         eval_res['isClose'] = p3 >= 50 and not eval_res['isReady']
 
 
+MODEL_CACHE_PATH = os.path.join(BASE_DIR, 'config', 'trained_models.json')
+
+
+def _load_trained_models(country_code):
+    """Carga calibración pre-entrenada para inferencia ultrarrápida (Vercel / modo cache)."""
+    try:
+        with open(MODEL_CACHE_PATH, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    by_country = data.get('countries') if isinstance(data, dict) else None
+    if isinstance(by_country, dict):
+        if country_code in by_country:
+            return by_country[country_code]
+        if os.environ.get('VERCEL') == '1':
+            return by_country.get(countries.LEGACY) or next(iter(by_country.values()), None)
+        return None
+    return data if isinstance(data, dict) and 'calib_curve' in data else None
+
+
+def _save_trained_models(country_code, calib_curve, rank_stats, churn_res, bt, dp_count=0):
+    """Guarda o actualiza los pesos entrenados por país en config/trained_models.json (solo datos reales)."""
+    if dp_count < 500 or not (calib_curve or (churn_res and churn_res.get('model'))):
+        return
+    try:
+        existing = {}
+        if os.path.exists(MODEL_CACHE_PATH):
+            with open(MODEL_CACHE_PATH, 'r', encoding='utf-8') as f:
+                existing = json.load(f) or {}
+        by_country = existing.get('countries') if isinstance(existing.get('countries'), dict) else {}
+        by_country[country_code] = {
+            'trainedAt': datetime.now().isoformat(timespec='seconds'),
+            'calib_curve': calib_curve,
+            'rank_stats': rank_stats,
+            'churn_res': churn_res,
+            'bt_metrics': bt.get('metrics'),
+        }
+        os.makedirs(os.path.dirname(MODEL_CACHE_PATH), exist_ok=True)
+        with open(MODEL_CACHE_PATH, 'w', encoding='utf-8') as f:
+            json.dump({'version': 1, 'countries': by_country}, f, ensure_ascii=False, separators=(',', ':'))
+    except OSError:
+        pass
+
+
 def run_integration(target_path, dist_perf_path, progress=None):
     """
     Combina Target Report + Distributor Performance aplicando las reglas oficiales de calificación:
@@ -1460,15 +1510,27 @@ def run_integration(target_path, dist_perf_path, progress=None):
     months_list, dp_history = process_distributor_performance(dist_perf_path)
     print(f"     ✅ {len(dp_history)} afiliados con {len(months_list)} meses de historial")
 
-    # 2b. Calibración del modelo con backtest sobre el historial real
+    # 2b. Calibración del modelo (usa caché congelada en Vercel para responder en <3s)
     _p("Calibrando probabilidades con el historial", 30)
-    print(f"  📐 Calibrando probabilidades con backtest de {len(months_list)} meses...")
     fc_cfg = predictor.load_config()
-    bt = predictor.run_backtest(dp_history, RANK_BY_ID, RANK_BY_ORDER)
-    calib_curve = bt.get('models', {})
-    rank_stats = predictor.empirical_rank_stats(dp_history, RANK_SPECS, RANK_BY_ID)
-    val = (bt.get('metrics', {}).get('horizons', {}).get('3') or {}).get('validation') or {}
-    print(f"     ✅ Muestras: {bt.get('metrics', {}).get('samples')} | AUC validación h=3: {val.get('auc')} (baseline LP3 {val.get('aucBaselineLP3')}) | Brier: {val.get('brier')} (ingenuo {val.get('brierNaive')})")
+    country_code = countries.current()
+    use_cached = (os.environ.get('VERCEL') == '1' or os.environ.get('FOURLIFE_USE_CACHED_MODELS') == '1')
+    cached_models = _load_trained_models(country_code) if use_cached else None
+
+    if cached_models:
+        print(f"  ⚡ Cargando modelos pre-entrenados ({country_code}) desde trained_models.json...")
+        calib_curve = cached_models.get('calib_curve') or {}
+        rank_stats = cached_models.get('rank_stats') or {}
+        churn_res_cached = cached_models.get('churn_res')
+        bt = {'metrics': cached_models.get('bt_metrics') or {'note': 'cached'}}
+    else:
+        print(f"  📐 Calibrando probabilidades con backtest de {len(months_list)} meses...")
+        bt = predictor.run_backtest(dp_history, RANK_BY_ID, RANK_BY_ORDER)
+        calib_curve = bt.get('models', {})
+        rank_stats = predictor.empirical_rank_stats(dp_history, RANK_SPECS, RANK_BY_ID)
+        churn_res_cached = None
+        val = (bt.get('metrics', {}).get('horizons', {}).get('3') or {}).get('validation') or {}
+        print(f"     ✅ Muestras: {bt.get('metrics', {}).get('samples')} | AUC validación h=3: {val.get('auc')} (baseline LP3 {val.get('aucBaselineLP3')}) | Brier: {val.get('brier')} (ingenuo {val.get('brierNaive')})")
 
     # 3. Merge y Evaluación de Calificación
     _p("Evaluando requisitos de cada afiliado", 52)
@@ -1650,8 +1712,13 @@ def run_integration(target_path, dist_perf_path, progress=None):
 
     # 5. Riesgo de caída (probabilidad de dejar de ser activo el mes siguiente)
     _p("Calculando riesgo de caída", 74)
-    print("  🛡️ Entrenando modelo de riesgo de caída...")
-    churn_res = churn.run_churn_backtest(dp_history, RANK_BY_ID)
+    if churn_res_cached is not None:
+        churn_res = churn_res_cached
+        print("  ⚡ Aplicando modelo pre-entrenado de riesgo de caída...")
+    else:
+        print("  🛡️ Entrenando modelo de riesgo de caída...")
+        churn_res = churn.run_churn_backtest(dp_history, RANK_BY_ID)
+        _save_trained_models(country_code, calib_curve, rank_stats, churn_res, bt, len(dp_history))
     churn_model = churn_res.get('model')
     cm = churn_res.get('metrics') or {}
     print(f"     ✅ Riesgo de caída: AUC validación {cm.get('auc')} | Brier {cm.get('brier')} (ingenuo {cm.get('brierNaive')})")
@@ -1766,20 +1833,22 @@ def run_integration(target_path, dist_perf_path, progress=None):
     packed = pack_dataset(payload)
     out_file = _output_file()
     os.makedirs(os.path.dirname(out_file), exist_ok=True)
-    with open(out_file, 'w', encoding='utf-8') as f:
-        json.dump(packed, f, ensure_ascii=False, separators=(',', ':'))
-    # Copia gzip: el servidor la entrega comprimida (< 4.5 MB en Vercel)
-    with gzip.open(out_file + '.gz', 'wb', compresslevel=6) as gz:
-        with open(out_file, 'rb') as raw:
-            gz.write(raw.read())
+    raw_bytes = json.dumps(packed, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    gz_bytes = gzip.compress(raw_bytes, compresslevel=1)
+    with open(out_file + '.gz', 'wb') as gz:
+        gz.write(gz_bytes)
+    if not (os.environ.get('VERCEL') and storage.enabled()):
+        with open(out_file, 'wb') as f:
+            f.write(raw_bytes)
 
-    file_size_mb = os.path.getsize(out_file) / (1024 * 1024)
-    gz_size_mb = os.path.getsize(out_file + '.gz') / (1024 * 1024)
+    file_size_mb = len(raw_bytes) / (1024 * 1024)
+    gz_size_mb = len(gz_bytes) / (1024 * 1024)
+    payload['_jsonBytes'] = len(raw_bytes)
     print(f"✨ ¡COMPLETADO en {total_time} segundos!")
     print(f"   📊 Personas totales en red (Target ∪ Performance): {len(final_affiliates)}")
     print(f"   🎯 Potenciales reales de avance a rango superior: {potentials_count}")
     print(f"   🚀 Listos para avanzar: {ready_count} | Cerca: {close_count}")
-    print(f"   📁 Archivo generado: {out_file} ({file_size_mb:.2f} MB | gzip {gz_size_mb:.2f} MB)")
+    print(f"   📁 Archivo generado: {out_file}.gz ({file_size_mb:.2f} MB | gzip {gz_size_mb:.2f} MB)")
     return payload
 
 

@@ -8,7 +8,8 @@ console.log('🧪 Iniciando verificación completa 4Life Predict...');
 const window = {
   innerWidth: 1200,
   addEventListener: () => {},
-  location: { reload: () => {} },
+  location: { search: '', reload: () => {} },
+  fetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve({}) }),
   navigator: { language: 'es-ES' },
   localStorage: {
     _data: {},
@@ -40,14 +41,18 @@ const globalContext = {
   fetch: () => Promise.resolve({ json: () => Promise.resolve({}) }),
   navigator: window.navigator,
   localStorage: window.localStorage,
+  location: window.location,
+  URLSearchParams,
   Image: function () {},
   XLSX: null
 };
 
 vm.createContext(globalContext);
 
-// 2. Cargar engine.js
-console.log('  📜 Cargando js/engine.js...');
+// 2. Cargar countries.js, icons.js y engine.js
+console.log('  📜 Cargando js/countries.js, js/icons.js y js/engine.js...');
+vm.runInContext(fs.readFileSync('js/countries.js', 'utf8'), globalContext);
+vm.runInContext(fs.readFileSync('js/icons.js', 'utf8'), globalContext);
 const engineCode = fs.readFileSync('js/engine.js', 'utf8');
 vm.runInContext(engineCode, globalContext);
 
@@ -62,6 +67,7 @@ console.log(`     ✅ Rango 15: ${ranks[15].name.es} (LP: ${ranks[15].requiremen
 // 4. Cargar app y módulos de vista (orden de index.html)
 console.log('  📜 Cargando módulos frontend...');
 vm.runInContext(fs.readFileSync('js/pins.js', 'utf8'), globalContext);
+vm.runInContext(fs.readFileSync('js/ladder.js', 'utf8'), globalContext);
 const appCode = fs.readFileSync('js/app.js', 'utf8');
 vm.runInContext(appCode, globalContext);
 vm.runInContext(fs.readFileSync('js/actions.js', 'utf8'), globalContext);

@@ -176,8 +176,46 @@ async function iaUploadChunked(file, onProgress) {
   return last;
 }
 
+async function prepararArchivoParaSubida(file) {
+  if (!file || /\.gz$/i.test(file.name) || /\.json$/i.test(file.name)) return file;
+  const nombre = file.name.toLowerCase();
+  // CSV / TXT: comprimir directo por flujo (preserva encoding original para Python y reduce ~90%)
+  if (nombre.endsWith('.csv') || nombre.endsWith('.txt')) {
+    if (typeof CompressionStream === 'undefined') return file;
+    try {
+      const gzBlob = await new Response(file.stream().pipeThrough(new CompressionStream('gzip'))).blob();
+      if (gzBlob && gzBlob.size > 0 && gzBlob.size < file.size * 0.95) {
+        return new File([gzBlob], file.name + '.gz', { type: 'application/gzip' });
+      }
+    } catch (e) { /* respaldo: subir sin comprimir */ }
+    return file;
+  }
+  // Excel (.xls, .xlsx, .xlsb): convertir a CSV en el navegador y comprimir a .csv.gz
+  if (/\.(xlsb|xlsx|xls)$/i.test(nombre) && typeof XLSX !== 'undefined' && typeof CompressionStream !== 'undefined') {
+    try {
+      const buffer = await file.arrayBuffer();
+      const workbook = XLSX.read(buffer, { type: 'array' });
+      const primeraHoja = workbook.Sheets[workbook.SheetNames[0]];
+      if (primeraHoja) {
+        const csvTexto = XLSX.utils.sheet_to_csv(primeraHoja, { FS: ';', rawNumbers: true });
+        if (csvTexto && csvTexto.trim()) {
+          const stream = new Blob([csvTexto]).stream().pipeThrough(new CompressionStream('gzip'));
+          const blobGz = await new Response(stream).blob();
+          if (blobGz && blobGz.size > 0) {
+            const nuevoNombre = file.name.replace(/\.(xlsb|xlsx|xls)$/i, '') + '.csv.gz';
+            return new File([blobGz], nuevoNombre, { type: 'application/gzip' });
+          }
+        }
+      }
+    } catch (e) {
+      console.warn('No se pudo convertir Excel a .csv.gz en el navegador, usando respaldo gzip:', e);
+    }
+  }
+  return iaMaybeGzip(file);
+}
+
 async function iaMaybeGzip(file) {
-  if (!file || typeof CompressionStream === 'undefined' || /\.gz$/i.test(file.name)) return file;
+  if (!file || typeof CompressionStream === 'undefined' || /\.(gz|json)$/i.test(file.name)) return file;
   try {
     const gzBlob = await new Response(file.stream().pipeThrough(new CompressionStream('gzip'))).blob();
     if (gzBlob && gzBlob.size > 0 && gzBlob.size < file.size * 0.95) {
@@ -188,8 +226,9 @@ async function iaMaybeGzip(file) {
 }
 
 async function iaUploadOne(file, onProgress, onStage) {
-  if (onStage) onStage(iaL('Comprimiendo', 'Compressing') + ' ' + file.name);
-  const uploadFile = await iaMaybeGzip(file);
+  const isExcel = /\.(xlsb|xlsx|xls)$/i.test(file.name);
+  if (onStage) onStage(iaL(isExcel ? 'Convirtiendo y comprimiendo' : 'Comprimiendo', isExcel ? 'Converting & compressing' : 'Compressing') + ' ' + file.name);
+  const uploadFile = await prepararArchivoParaSubida(file);
   if (onStage) {
     const ratio = uploadFile !== file ? ` (${(uploadFile.size / 1e6).toFixed(1)} MB)` : '';
     onStage(iaL('Subiendo', 'Uploading') + ' ' + uploadFile.name + ratio);

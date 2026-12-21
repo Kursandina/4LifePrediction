@@ -148,15 +148,16 @@ def _blob_delete(blob_id):
 
 
 # ───────────── Dataset procesado ─────────────
-def dataset_put(json_bytes, meta, country=None):
+def dataset_put(json_bytes, meta, country=None, gz_bytes=None, json_len=None):
     """Guarda el dataset (comprimido) de un país y sus metadatos como versión vigente; borra la anterior."""
-    gz = gzip.compress(json_bytes, compresslevel=6)
+    gz = gz_bytes if gz_bytes is not None else gzip.compress(json_bytes, compresslevel=1)
+    raw_len = json_len if json_len is not None else (len(json_bytes) if json_bytes is not None else len(gz))
     version = str(int(time.time() * 1000))
     chunks = _blob_put(_k(country, f'dataset:{version}'), gz)
     mid = _k(country, 'dataset')
     old = db().meta.find_one({'_id': mid})
     db().meta.replace_one({'_id': mid}, {**meta, 'version': version, 'chunks': chunks, 'gzBytes': len(gz),
-                                         'jsonBytes': len(json_bytes)}, upsert=True)
+                                         'jsonBytes': raw_len}, upsert=True)
     if old and old.get('version'):
         _blob_delete(_k(country, f'dataset:{old["version"]}'))
     _cache.pop(_cc(country), None)

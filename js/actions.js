@@ -175,9 +175,9 @@ function todayCopyAll() {
 
 function renderTodayPage() {
   if (!store.affiliates.length) {
-    return `<div class="page-header"><div><h1>✅ Qué hacer hoy</h1></div></div>
-      <div class="empty-state"><div class="empty-icon">✅</div><h3>${t('noData')}</h3><p>${t('noDataDesc')}</p>
-      <button class="btn btn-primary" onclick="navigateTo('import')">📥 ${t('importData')}</button></div>`;
+    return `<div class="page-header"><div><h1 class="page-title-icon">${uiIcon('today', 24)} Qué hacer hoy</h1></div></div>
+      <div class="empty-state"><div class="empty-icon">${uiIcon('today', 38)}</div><h3>${t('noData')}</h3><p>${t('noDataDesc')}</p>
+      <button class="btn btn-primary" onclick="navigateTo('import')">${uiIcon('import', 16)} ${t('importData')}</button></div>`;
   }
   const done = todayLoadDone();
   const all = computeTodayTasks();
@@ -188,9 +188,9 @@ function renderTodayPage() {
   const daysLeft = actDaysLeft();
   const pending = all.filter(t => !done.has(todayDoneKey(t))).length;
   const typeMeta = {
-    close: { icon: '🚀', label: 'Cierre de rango', color: 'var(--success)' },
-    retention: { icon: '🛡️', label: 'Retención', color: 'var(--amber)' },
-    churn: { icon: '⚠️', label: 'Riesgo de caída', color: 'var(--danger)' },
+    close: { icon: uiIcon('trendUp', 13), label: 'Cierre de rango', color: 'var(--success)' },
+    retention: { icon: uiIcon('shield', 13), label: 'Retención', color: 'var(--amber)' },
+    churn: { icon: uiIcon('alert', 13), label: 'Riesgo de caída', color: 'var(--danger)' },
   };
 
   const rows = list.map((tk, i) => {
@@ -206,13 +206,13 @@ function renderTodayPage() {
         ${tk.extra ? `<div style="font-size:0.68rem; color:var(--text-muted); margin-top:3px;">+${tk.extra} alerta${tk.extra > 1 ? 's' : ''} más</div>` : ''}</td>
       <td style="max-width:340px;"><div style="font-weight:700; font-size:0.84rem;">${actEsc(tk.title)}</div>
         <div style="font-size:0.76rem; color:var(--text-muted); margin-top:2px;">${actEsc(tk.reason)}</div>
-        <div style="font-size:0.76rem; margin-top:3px;">💡 ${actEsc(tk.action)}</div></td>
+        <div style="font-size:0.76rem; margin-top:3px; color:var(--text-secondary);">${actEsc(tk.action)}</div></td>
       <td style="white-space:nowrap;">
-        ${wa ? `<a class="btn btn-xs btn-primary" href="${wa}" target="_blank" rel="noopener noreferrer">💬 WhatsApp</a>`
-             : `<button class="btn btn-xs btn-secondary" disabled title="Sin teléfono en los reportes">💬 Sin tel.</button>`}
-        <button class="btn btn-xs btn-ghost" onclick="todayCopyMsg('${actEsc(a.id)}','${tk.type}')" title="Copiar mensaje">📋</button>
-        <button class="btn btn-xs btn-ghost" onclick="navigateTo('affiliate-detail','${actEsc(a.id)}')" title="Ver perfil">👤</button>
-        <button class="btn btn-xs ${isDone ? 'btn-secondary' : 'btn-ghost'}" onclick="todayToggleDone('${actEsc(key)}')" title="Marcar como hecho">${isDone ? '↩️' : '✅'}</button>
+        ${wa ? `<a class="btn btn-xs btn-primary" href="${wa}" target="_blank" rel="noopener noreferrer">${uiIcon('message', 13)} WhatsApp</a>`
+             : `<button class="btn btn-xs btn-secondary" disabled title="Sin teléfono en los reportes">${uiIcon('message', 13)} Sin tel.</button>`}
+        <button class="btn btn-xs btn-ghost" onclick="todayCopyMsg('${actEsc(a.id)}','${tk.type}')" title="Copiar mensaje">${uiIcon('copy', 14)}</button>
+        <button class="btn btn-xs btn-ghost" onclick="navigateTo('affiliate-detail','${actEsc(a.id)}')" title="Ver perfil">${uiIcon('user', 14)}</button>
+        <button class="btn btn-xs ${isDone ? 'btn-secondary' : 'btn-ghost'}" onclick="todayToggleDone('${actEsc(key)}')" title="Marcar como hecho">${uiIcon(isDone ? 'undo' : 'check', 14)}</button>
       </td></tr>`;
   }).join('');
 
@@ -225,7 +225,7 @@ function renderTodayPage() {
     ${stale}
     <div class="page-header">
       <div>
-        <h1>✅ Qué hacer hoy</h1>
+        <h1 class="page-title-icon">${uiIcon('today', 24)} Qué hacer hoy</h1>
         <p>Lista priorizada de contactos según probabilidad real, días al cierre (<strong>${daysLeft}</strong>) y cuello de botella. ${pending} pendientes.</p>
       </div>
       <div style="display:flex; gap:8px; flex-wrap:wrap;">
