@@ -193,13 +193,14 @@ def list_users():
     """Lista combinada: administradores de entorno (no editables) + lista guardada."""
     out = {}
     for e in admin_emails():
-        out[e] = {'email': e, 'role': 'admin', 'fixed': True, 'countries': ['*']}
+        out[e] = {'email': e, 'role': 'admin', 'fixed': True, 'countries': ['*'], 'editCountries': ['*']}
     for u in _load_users_raw():
         e = str(u['email']).lower()
         if e in out:
             continue
         out[e] = {'email': e, 'role': u.get('role') if u.get('role') in ROLES else 'viewer', 'fixed': False,
                   'countries': _norm_countries(u.get('countries')),
+                  'editCountries': _norm_edit(u.get('editCountries')),
                   'addedBy': u.get('addedBy'), 'addedAt': u.get('addedAt')}
     return sorted(out.values(), key=lambda x: (x['role'] != 'admin', x['email']))
 
@@ -212,6 +213,31 @@ def _norm_countries(val):
         val = [x for x in val.split(',')]
     out = sorted({str(x).strip().upper() for x in val if str(x).strip()})
     return ['*'] if '*' in out else out
+
+
+def _norm_edit(val):
+    """Países donde el usuario también puede EDITAR (cargar archivos y procesar). Sin campo = ninguno."""
+    if not val:
+        return []
+    return _norm_countries(val)
+
+
+def edit_countries_of(email):
+    email = (email or '').lower()
+    for u in list_users():
+        if u['email'] == email:
+            return ['*'] if u['role'] == 'admin' else (u.get('editCountries') or [])
+    return []
+
+
+def can_edit_country(user, code):
+    """Administradores, o usuarios con permiso de edición sobre ese país (editar implica poder verlo)."""
+    if not user:
+        return False
+    if user.get('role') == 'admin':
+        return True
+    allowed = user.get('editCountries') or []
+    return '*' in allowed or (code or '').upper() in allowed
 
 
 def countries_of(email):
@@ -229,7 +255,9 @@ def can_access_country(user, code):
     if user.get('role') == 'admin':
         return True
     allowed = user.get('countries') or []
-    return '*' in allowed or (code or '').upper() in allowed
+    if '*' in allowed or (code or '').upper() in allowed:
+        return True
+    return can_edit_country(user, code)     # editar implica ver
 
 
 def role_of(email):
@@ -256,7 +284,7 @@ def _valid_email(e):
     return isinstance(e, str) and 3 <= len(e) <= 254 and e.count('@') == 1 and ' ' not in e and '.' in e.split('@')[1]
 
 
-def set_user(email, role, by, countries=None):
+def set_user(email, role, by, countries=None, edit_countries=None):
     email = str(email or '').strip().lower()
     if not _valid_email(email):
         raise ValueError('Correo inválido.')
@@ -266,6 +294,7 @@ def set_user(email, role, by, countries=None):
         raise ValueError('Ese administrador se define en ADMIN_EMAILS y no se puede editar aquí.')
     users = [u for u in _load_users_raw() if str(u['email']).lower() != email]
     users.append({'email': email, 'role': role, 'countries': _norm_countries(countries),
+                  'editCountries': _norm_edit(edit_countries),
                   'addedBy': by, 'addedAt': time.strftime('%Y-%m-%d %H:%M:%S')})
     _save_users(users)
 
@@ -310,7 +339,8 @@ def read_session(value, now=None):
     if not role:
         return None
     return {'email': data['e'], 'name': data.get('n') or data['e'], 'role': role,
-            'countries': ['*'] if role == 'admin' else countries_of(data['e'])}
+            'countries': ['*'] if role == 'admin' else countries_of(data['e']),
+            'editCountries': edit_countries_of(data['e'])}
 
 
 def cookie_header(value, max_age=SESSION_SECONDS):

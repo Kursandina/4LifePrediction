@@ -68,6 +68,14 @@ function ctSet(code) {
   location.reload();
 }
 
+// ¿Puede el usuario actual cargar/procesar datos del país activo? (admin, o permiso de edición sobre ese país)
+function ctCanEdit() {
+  const me = (typeof AUTH !== 'undefined' && AUTH.me) || null;
+  if (!me || me.open || me.role === 'admin') return true;
+  const ed = me.editCountries || [];
+  return ed.includes('*') || ed.includes(ctCurrent().code);
+}
+
 // En la página de importación, indica claramente para qué país se están cargando los reportes
 function ctImportBadge() {
   const area = document.getElementById('contentArea');
@@ -80,6 +88,18 @@ function ctImportBadge() {
   badge.textContent = (ctCurrent().flag || '') + ' ' + ((typeof AppState !== 'undefined' && AppState.currentLang === 'en') ? 'Importing for ' : 'Importando para ') + ctName() +
     (CT.list.length > 1 ? ' · ' + ((typeof AppState !== 'undefined' && AppState.currentLang === 'en') ? 'each country has its own reports; switch country at the top right' : 'cada país tiene sus propios reportes; cambia de país arriba a la derecha') : '');
   h1.parentElement.appendChild(badge);
+  if (!ctCanEdit()) {
+    const en = typeof AppState !== 'undefined' && AppState.currentLang === 'en';
+    badge.textContent = '👁 ' + (en ? 'View only: ' : 'Solo lectura: ') + ctName();
+    [...area.children].forEach(el => { if (!el.contains(h1)) el.remove(); });
+    const note = document.createElement('div');
+    note.className = 'card';
+    note.style.cssText = 'margin-top:16px; padding:20px;';
+    note.innerHTML = '🔒 ' + (en
+      ? 'You can view ' + ctName() + ' but not import or process its reports. Ask an administrator for edit access to this country.'
+      : 'Puedes ver ' + ctName() + ', pero no importar ni procesar sus reportes. Pide a un administrador el permiso de edición para este país.');
+    area.appendChild(note);
+  }
 }
 
 window.addEventListener('DOMContentLoaded', () => {

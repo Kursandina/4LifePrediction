@@ -115,24 +115,36 @@ async function auRenderAccess() {
   const events = (au.data && au.data.events) || [];
   const cr = await auJson('/api/countries');
   const cl = (cr.data && cr.data.countries) || [];
-  const ctLabel = u => (u.countries || ['*']).includes('*') ? auL('Todos', 'All') : u.countries.map(c => { const k = cl.find(x => x.code === c); return k ? (k.flag || '') + ' ' + k.name : c; }).join(', ') || auL('Ninguno', 'None');
+  const ctName1 = c => { const k = cl.find(x => x.code === c); return k ? (k.flag || '') + ' ' + k.name : c; };
+  const ctLabel = u => {
+    const view = u.countries || ['*'], edit = u.editCountries || [];
+    if (view.includes('*') || edit.includes('*')) return (edit.includes('*') ? '✏️ ' + auL('Todos (ver y editar)', 'All (view & edit)') : '👁 ' + auL('Todos (solo ver)', 'All (view only)'));
+    const all = [...new Set([...view, ...edit])];
+    return all.map(c => (edit.includes(c) ? '✏️ ' : '👁 ') + ctName1(c)).join(' · ') || auL('Ninguno', 'None');
+  };
   body.innerHTML = `
     <div class="card" style="margin-bottom:var(--space-lg);">
       <div class="card-header"><div class="card-title">${auL('Agregar o cambiar un usuario', 'Add or change a user')}</div></div>
       <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
         <input id="auEmail" type="email" class="form-control" style="max-width:320px;" placeholder="correo@gmail.com">
         <select id="auRole" class="form-control" style="max-width:200px;">
-          <option value="viewer">${auL('Lector (solo ve)', 'Viewer (read only)')}</option>
+          <option value="viewer">${auL('Lector (ve; edita solo los países asignados)', 'Viewer (edits only assigned countries)')}</option>
           <option value="admin">${auL('Administrador (importa y gestiona)', 'Administrator')}</option>
         </select>
         <button class="btn btn-primary" onclick="auSaveUser()">${auL('Guardar', 'Save')}</button>
       </div>
       <div style="margin-top:12px; font-size:0.8rem;">
-        <div style="font-weight:600; margin-bottom:6px;">${auL('Países que puede ver', 'Countries they can see')} <span style="font-weight:400; color:var(--text-muted);">(${auL('los administradores ven todos', 'admins see all')})</span></div>
-        <div style="display:flex; gap:6px 16px; flex-wrap:wrap;">
-          <label><input type="checkbox" id="auAllC" checked onchange="auToggleAllCountries(this.checked)"> <strong>${auL('Todos', 'All')}</strong></label>
-          ${cl.map(c => `<label><input type="checkbox" class="auC" value="${auEsc(c.code)}" disabled> ${auEsc((c.flag || '') + ' ' + c.name)}</label>`).join('')}
+        <div style="font-weight:600; margin-bottom:6px;">${auL('Acceso por país', 'Access per country')} <span style="font-weight:400; color:var(--text-muted);">(${auL('los administradores ven y editan todos', 'admins view and edit all')})</span></div>
+        <div style="margin-bottom:8px;"><select id="auAllC" class="form-control" style="max-width:300px;" onchange="auToggleAllCountries(this.value)">
+          <option value="c">${auL('Elegir país por país', 'Choose per country')}</option>
+          <option value="v" selected>${auL('Todos los países: solo ver', 'All countries: view only')}</option>
+          <option value="e">${auL('Todos los países: ver y editar', 'All countries: view & edit')}</option></select></div>
+        <div style="display:grid; grid-template-columns:repeat(auto-fill,minmax(230px,1fr)); gap:6px 16px;">
+          ${cl.map(c => `<label style="display:flex; justify-content:space-between; gap:8px; align-items:center;"><span>${auEsc((c.flag || '') + ' ' + c.name)}</span>
+            <select class="auC form-control" data-c="${auEsc(c.code)}" disabled style="max-width:120px; padding:2px 6px;">
+              <option value="n">${auL('Sin acceso', 'No access')}</option><option value="v">${auL('Solo ver', 'View')}</option><option value="e">${auL('Editar', 'Edit')}</option></select></label>`).join('')}
         </div>
+        <p style="color:var(--text-muted); margin:8px 0 0;">${auL('"Editar" permite cargar el Target y el Performance y procesar solo en ese país. Ver no permite cambios.', '"Edit" lets them upload and process reports for that country only. View is read-only.')}</p>
       </div>
       <div id="auMsg" style="margin-top:10px; font-size:0.82rem;"></div>
     </div>
@@ -180,15 +192,22 @@ async function auSaveUser() {
   const email = document.getElementById('auEmail').value.trim();
   const role = document.getElementById('auRole').value;
   const msg = document.getElementById('auMsg');
-  const all = document.getElementById('auAllC').checked;
-  const countries = all ? ['*'] : [...document.querySelectorAll('.auC:checked')].map(x => x.value);
-  if (!all && !countries.length && role !== 'admin') { msg.style.color = 'var(--danger)'; msg.textContent = auL('Elige al menos un país o marca "Todos".', 'Pick at least one country or "All".'); return; }
-  const r = await auJson('/api/admin/users', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'set', email, role, countries }) });
+  const allMode = document.getElementById('auAllC').value;
+  let countries, editCountries;
+  if (allMode === 'v') { countries = ['*']; editCountries = []; }
+  else if (allMode === 'e') { countries = ['*']; editCountries = ['*']; }
+  else {
+    const sel = [...document.querySelectorAll('.auC')].map(x => [x.dataset.c, x.value]);
+    countries = sel.filter(s => s[1] !== 'n').map(s => s[0]);
+    editCountries = sel.filter(s => s[1] === 'e').map(s => s[0]);
+  }
+  if (allMode === 'c' && !countries.length && role !== 'admin') { msg.style.color = 'var(--danger)'; msg.textContent = auL('Asigna al menos un país o elige "Todos los países".', 'Assign at least one country or choose "All countries".'); return; }
+  const r = await auJson('/api/admin/users', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'set', email, role, countries, editCountries }) });
   if (r.ok) auRenderAccess(); else { msg.style.color = 'var(--danger)'; msg.textContent = r.data.message || r.data.error; }
 }
 
-function auToggleAllCountries(all) {
-  document.querySelectorAll('.auC').forEach(x => { x.disabled = all; if (all) x.checked = false; });
+function auToggleAllCountries(mode) {
+  document.querySelectorAll('.auC').forEach(x => { x.disabled = mode !== 'c'; if (mode !== 'c') x.value = 'n'; });
 }
 
 async function auEditUser(email) {
@@ -197,11 +216,11 @@ async function auEditUser(email) {
   if (!u) return;
   document.getElementById('auEmail').value = u.email;
   document.getElementById('auRole').value = u.role;
-  const list = u.countries || ['*'];
-  const all = list.includes('*');
-  document.getElementById('auAllC').checked = all;
-  auToggleAllCountries(all);
-  if (!all) document.querySelectorAll('.auC').forEach(x => { x.checked = list.includes(x.value); });
+  const list = u.countries || ['*'], ed = u.editCountries || [];
+  const mode = ed.includes('*') ? 'e' : list.includes('*') ? 'v' : 'c';
+  document.getElementById('auAllC').value = mode;
+  auToggleAllCountries(mode);
+  if (mode === 'c') document.querySelectorAll('.auC').forEach(x => { x.value = ed.includes(x.dataset.c) ? 'e' : (list.includes(x.dataset.c) ? 'v' : 'n'); });
   document.getElementById('auEmail').scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 

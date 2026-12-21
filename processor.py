@@ -1384,6 +1384,42 @@ def attach_forecast(aff, eval_res, hist_chrono, structural_known, cfg, curve):
         aff['multiRankTargets'] = enriched
         eval_res['multiRankTargets'] = enriched
 
+    # Camino de rangos: probabilidad/ETA/complejidad por cada uno de los próximos rangos (compacto)
+    if structural_known and aff.get('inTargetReport') and (p3 >= 2 or eval_res.get('isReady') or len(aff['multiRankTargets']) >= 2):
+        ladder = []
+        prev = None
+        orig_hidden = aff.get('hiddenGap')
+        first_order = min(target_spec['order'], base_peak + 1)
+        for spec in RANK_SPECS:
+            if spec['order'] < first_order or spec['order'] > first_order + 2:
+                continue
+            if spec['order'] > base_peak or spec['id'] == target_id:
+                if spec['id'] == target_id:
+                    l_fc = fc
+                else:
+                    aff['hiddenGap'] = bool(aff.get('inTargetReport') and paper_rank_order(aff) >= spec['order']
+                                            and real_order < spec['order'])
+                    l_fc = predictor.forecast_affiliate(aff, spec, legs_fn, cfg, curve, True, hist_chrono,
+                                                        requal, current_peak_order=base_peak)
+                pr = dict(l_fc['probability'])
+                if prev is not None:
+                    for hk in pr:
+                        pr[hk] = min(pr[hk], prev.get(hk, pr[hk]))
+                prev = pr
+                ladder.append({
+                    'rankId': spec['id'],
+                    'order': spec['order'],
+                    'probability': {k: pr.get(k, 0) for k in ('1', '3', '6')},
+                    'etaMonths': l_fc['etaMonths'],
+                    'etaLabel': l_fc['etaLabel'],
+                    'complexity': l_fc['complexity'],
+                    'complexityLabel': l_fc['complexityLabel'],
+                    'bottleneck': l_fc['bottleneck'],
+                })
+        aff['hiddenGap'] = orig_hidden
+        if len(ladder) >= 2:
+            fc['ladder'] = ladder
+
     if eval_res['status'] != 'below_highrank':
         if eval_res['isReady']:
             aff['status'] = 'promoted'

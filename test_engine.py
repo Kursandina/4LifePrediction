@@ -660,6 +660,20 @@ class MultiRankAdvancementTests(unittest.TestCase):
         # Con el progreso "justo" (penaliza el requisito mas debil) Diamante, con 2/6 inscritos, ya no se sugiere.
         self.assertNotIn('diamond', ids)
 
+    def test_forecast_ladder_probability_non_increasing(self):
+        import predictor
+        aff = {'id': 'm5', 'name': 'Escalera', 'rankId': 'associate', 'highestRank': 'associate',
+               'qualifyingRankId': 'associate', 'inTargetReport': True,
+               'vp': 212, 'lp3': 1122, 'ov': 1122, 'enrolled': 2, 'frontlineEnrolled': 2, 'legsByRank': {}}
+        ev = processor.evaluate_affiliate_advancement(aff)
+        processor.attach_forecast(aff, ev, [], True, predictor.load_config(), {})
+        ladder = aff['forecast']['ladder']
+        self.assertTrue(2 <= len(ladder) <= 3)
+        self.assertEqual([s['order'] for s in ladder], sorted(s['order'] for s in ladder))
+        for hk in ('1', '3', '6'):
+            vals = [s['probability'][hk] for s in ladder]
+            self.assertEqual(vals, sorted(vals, reverse=True))
+
     def test_progress_penalizes_weakest_requirement(self):
         # Todo cumplido salvo piernas (0/2): antes ~80%, ahora debe quedar por debajo de "alto potencial" (70%).
         spec = processor.RANK_BY_ID['diamond_elite']
@@ -943,6 +957,33 @@ class MultiCountryTests(unittest.TestCase):
             self.assertTrue(auth.can_access_country({'role': 'admin'}, 'BR'))
             s = auth.read_session(auth.make_session('ana@gmail.com'))
             self.assertEqual(s['countries'], ['PA', 'VE'])
+        finally:
+            os.environ.pop('ADMIN_EMAILS', None)
+            os.environ.pop('FOURLIFE_SESSION_SECRET', None)
+            storage.set_database(None)
+
+    def test_users_view_vs_edit_permissions(self):
+        import auth
+        import mongomock
+        import storage
+        storage.set_database(mongomock.MongoClient()['t'])
+        os.environ['ADMIN_EMAILS'] = 'jefe@gmail.com'
+        os.environ['FOURLIFE_SESSION_SECRET'] = 'x' * 40
+        try:
+            auth.set_user('eva@gmail.com', 'viewer', 'jefe@gmail.com', ['VE'], ['PA'])      # ve VE, edita PA
+            auth.set_user('old@gmail.com', 'viewer', 'jefe@gmail.com', ['CO'])              # solo ver
+            s = auth.read_session(auth.make_session('eva@gmail.com'))
+            self.assertEqual(s['editCountries'], ['PA'])
+            self.assertTrue(auth.can_access_country(s, 'PA'))       # editar implica poder ver
+            self.assertTrue(auth.can_access_country(s, 've'))
+            self.assertFalse(auth.can_access_country(s, 'CO'))
+            self.assertTrue(auth.can_edit_country(s, 'pa'))
+            self.assertFalse(auth.can_edit_country(s, 'VE'))        # VE solo lectura
+            old = auth.read_session(auth.make_session('old@gmail.com'))
+            self.assertFalse(auth.can_edit_country(old, 'CO'))
+            self.assertTrue(auth.can_edit_country({'role': 'admin'}, 'BR'))
+            auth.set_user('all@gmail.com', 'viewer', 'jefe@gmail.com', ['*'], ['*'])
+            self.assertTrue(auth.can_edit_country(auth.read_session(auth.make_session('all@gmail.com')), 'GT'))
         finally:
             os.environ.pop('ADMIN_EMAILS', None)
             os.environ.pop('FOURLIFE_SESSION_SECRET', None)

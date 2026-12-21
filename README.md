@@ -223,3 +223,13 @@ La app maneja un país a la vez, con selector arriba a la derecha. **Cada país 
 * **Mapas:** `data/geo/<país>.json` (generados con `python tools/build_geo.py <carpeta con los *Low.json de @amcharts/amcharts4-geodata>`). Fronteras: amCharts geodata / Natural Earth (licencia en `data/geo/LICENSE-amcharts.md`; se conserva la atribución en el mapa). Para el departamento, el nombre del Target (`BillState`) se compara con el nombre del estado/departamento (o sus alias).
 * El **Builder Bonus** (montos en COP) solo se calcula para Colombia.
 * En MongoDB: Colombia usa las claves de siempre; los demás usan el prefijo `XX:` (`meta`, `snapshots`, `uploads`) y la colección `countries` para los países creados en la app.
+
+### 🔐 Permisos por país (ver / editar)
+En **Accesos** cada correo puede tener, país por país, **Sin acceso**, **Solo ver** o **Editar** (o "Todos los países: solo ver / ver y editar").
+- *Solo ver*: consulta dashboard, predicciones y reportes de ese país; no puede importar ni procesar.
+- *Editar*: además puede cargar el Target y el Performance y procesar **solo en ese país**.
+- Administrar usuarios, países, correo y contactos sigue siendo solo para administradores.
+Los usuarios creados antes de esta versión conservan su acceso de lectura y no tienen permiso de edición.
+
+### 🚀 Camino de rangos
+El detalle de cada afiliado muestra los próximos 3 rangos con su probabilidad a 1/3/6 meses, tiempo estimado, dificultad, requisitos cumplidos y el principal obstáculo (la probabilidad baja en cada rango porque exige cumplir los anteriores). Los PDF de afiliado y de líder incluyen el desglose completo por rango.

@@ -581,7 +581,7 @@ function renderAffiliateDetail(affiliateId) {
   const baseLevel = highRank.level > 0 ? highRank.level : Math.max(rank.level, highRank.level);
   const multiTargets = affiliate.multiRankTargets || [];
   const defaultTarget = (affiliate.targetRankId && RANKS.find(r => r.id === affiliate.targetRankId)) || RANKS.find(r => r.level === baseLevel + 1);
-  const selectedRankId = (AppState.detailTargetAffId === affiliateId && AppState.detailTargetRankId && multiTargets.some(m => m.rankId === AppState.detailTargetRankId))
+  const selectedRankId = (AppState.detailTargetAffId === affiliateId && AppState.detailTargetRankId && (multiTargets.some(m => m.rankId === AppState.detailTargetRankId) || (typeof ladderSteps === 'function' && ladderSteps(affiliate).some(s => s.rankId === AppState.detailTargetRankId))))
     ? AppState.detailTargetRankId
     : (defaultTarget ? defaultTarget.id : null);
   const nextRank = (selectedRankId && RANKS.find(r => r.id === selectedRankId)) || defaultTarget;
@@ -709,25 +709,7 @@ function renderAffiliateDetail(affiliateId) {
           <div class="card-title">${t('rankRequirements')}</div>
           ${nextRank ? `<span class="badge badge-primary">${rank.icon} → ${nextRank.icon} ${getRankName(nextRank.id)}${ahead >= 2 ? ` (+${ahead})` : ''}</span>` : ''}
         </div>
-        ${multiTargets.length > 1 && affiliate.inTargetReport ? `
-          <div style="margin-bottom:14px; padding:10px 12px; border-radius:var(--radius-md); background:var(--bg-subtle); border:1px solid var(--border);">
-            <div style="font-size:0.75rem; font-weight:700; color:var(--text-secondary); margin-bottom:7px;">
-              🚀 ${es ? 'Escalera de avance multi-rango (elige una meta para ver sus requisitos):' : 'Multi-rank advancement ladder (pick a target):'}
-            </div>
-            <div style="display:flex; gap:6px; flex-wrap:wrap;">
-              ${multiTargets.map(mt => {
-                const isSel = mt.rankId === selectedRankId;
-                const p3Txt = mt.probability && mt.probability['3'] != null ? ` · Prob ${Math.round(mt.probability['3'])}%` : '';
-                return `<button class="btn btn-xs ${isSel ? 'btn-primary' : 'btn-secondary'}" onclick="setDetailTargetRank('${affiliate.id}', '${mt.rankId}')">
-                  ${mt.ranksAhead >= 2 ? `⚡ +${mt.ranksAhead}` : '+1'} ${mt.rankName} (${Math.round(mt.progress)}%${mt.volumeMet ? ' · Vol ✅' : ''}${p3Txt})
-                </button>`;
-              }).join('')}
-            </div>
-            ${selectedMt && selectedMt.etaLabel ? `<div style="font-size:0.73rem; color:var(--text-muted); margin-top:7px;">
-              ⏱️ <strong>${selectedMt.rankName}:</strong> ${selectedMt.etaLabel}${selectedMt.probability ? ` · 1m: <b>${selectedMt.probability['1']}%</b> · 3m: <b>${selectedMt.probability['3']}%</b> · 6m: <b>${selectedMt.probability['6']}%</b>` : ''}
-            </div>` : ''}
-          </div>
-        ` : ''}
+        ${renderRankLadder(affiliate, selectedRankId)}
         ${!affiliate.inTargetReport ? `<div style="text-align:center; padding:28px 12px; color:var(--text-muted); font-size:0.85rem;">📍 ${AppState.currentLang === 'es' ? 'Los requisitos se evalúan con el Target Report del mes en curso. Este afiliado no aparece en él, así que no hay cifras actuales para medir el avance.' : 'Requirements are measured with the current-month Target Report. This affiliate is not in it, so there are no current figures.'}</div>` : nextRank ? factors.map(f => {
           const baseLabel = t(f.name);
           const factorLabel = f.key === 'legs' && f.legRank ? `${baseLabel} (${getRankName(f.legRank)})` : baseLabel;
@@ -1590,6 +1572,7 @@ function renderPredictionsPage() {
   }
 
   const es = AppState.currentLang === 'es';
+  AppState._pdCache = new WeakMap();      // valores derivados de los filtros: se recalculan en cada render
   const confidence = store.getConfidenceLevel();
   const monthCount = store.getMonthKeys().length;
 
@@ -1634,8 +1617,13 @@ function renderPredictionsPage() {
     filteredList = store.affiliates;
   }
 
+  // Filtros por columna (se combinan con la pestaña activa)
+  const tabList = filteredList;
+  const predFilterOpts = predBuildFilterOptions(tabList, es);
+  filteredList = predApplyFilters(tabList);
+
   // Ordenar por puntaje de avance descendente
-  filteredList.sort((a, b) => (b.predictionScore || 0) - (a.predictionScore || 0));
+  filteredList = filteredList.slice().sort((a, b) => (b.predictionScore || 0) - (a.predictionScore || 0));
   AppState._predExportList = filteredList;
 
   // Paginación ágil de la tabla de predicciones
@@ -1732,8 +1720,10 @@ function renderPredictionsPage() {
         </div>
       </div>
 
+      ${renderPredFilterBar(predFilterOpts, tabList.length, filteredList.length, es)}
+
       <div class="table-scroll">
-        <table class="data-table">
+        <table class="data-table stack-table">
           <thead>
             <tr>
               <th>#</th>
@@ -1749,7 +1739,7 @@ function renderPredictionsPage() {
           </thead>
           <tbody>
             ${pagedList.length === 0 ? `
-              <tr><td colspan="9" style="text-align:center; padding:32px; color:var(--text-muted);">${t('noData')}</td></tr>
+              <tr class="stack-empty"><td colspan="9" style="text-align:center; padding:32px; color:var(--text-muted);">${predActiveFilterCount() ? (es ? 'Ningún afiliado coincide con los filtros.' : 'No affiliates match the filters.') : t('noData')}</td></tr>
             ` : pagedList.map((a, idx) => {
               const globalIdx = (currentPage - 1) * pageSize + idx + 1;
               const currRank = RANKS.find(r => r.id === a.rankId) || RANKS[0];
@@ -1802,8 +1792,8 @@ function renderPredictionsPage() {
 
               return `
                 <tr onclick="navigateTo('affiliate-detail', '${a.id}')">
-                  <td style="font-weight:700; color:${globalIdx <= 3 ? 'var(--primary)' : 'var(--text-muted)'}">${globalIdx}</td>
-                  <td>
+                  <td data-label="#" class="stack-rank" style="font-weight:700; color:${globalIdx <= 3 ? 'var(--primary)' : 'var(--text-muted)'}">${globalIdx}</td>
+                  <td data-label="${t('name')}" class="stack-main">
                     <div class="user-cell">
                       <div class="avatar" style="background:${highRank.color}; color:white;">${a.name.charAt(0)}</div>
                       <div>
@@ -1812,7 +1802,7 @@ function renderPredictionsPage() {
                       </div>
                     </div>
                   </td>
-                  <td>
+                  <td data-label="${es ? 'Rango actual / HighRank' : 'Current / HighRank'}">
                     <span class="badge" style="background:${highRank.color}18; color:${highRank.color}">
                       ${highRank.icon} ${getRankName(highRank.id)}
                     </span>
@@ -1822,7 +1812,7 @@ function renderPredictionsPage() {
                       </div>
                     ` : ''}
                   </td>
-                  <td>
+                  <td data-label="${es ? 'Meta superior' : 'Target rank'}">
                     <span class="badge badge-primary" style="font-weight:700;">
                       🎯 ${targetRankName}
                     </span>
@@ -1833,8 +1823,8 @@ function renderPredictionsPage() {
                       </div>
                     ` : ''}
                   </td>
-                  <td>
-                    <div style="min-width:110px;">
+                  <td data-label="${es ? 'Probabilidad (3 meses)' : 'Probability (3 mo)'}">
+                    <div class="prob-cell" style="min-width:110px;">
                       <div style="display:flex; justify-content:space-between; font-size:0.75rem; font-weight:700; margin-bottom:3px;">
                         <span>${prog}%</span>
                         <span style="color:${scoreColor}">${prog >= 100 ? 'Listo' : (prog >= 50 ? 'Alta' : (prog >= 20 ? 'Media' : 'Baja'))}</span>
@@ -1845,10 +1835,10 @@ function renderPredictionsPage() {
                       ${fc ? `<div style="font-size:0.68rem; color:var(--text-muted); margin-top:3px;">1m ${fc.probability['1']}% · 6m ${fc.probability['6']}% · ${es ? 'requisitos' : 'reqs'} ${reqProg}%</div>` : ''}
                     </div>
                   </td>
-                  <td style="min-width:150px;">${etaHtml}</td>
-                  <td>${renderStatusBadge(a.status || (prog >= 100 ? 'promoted' : (prog >= 70 ? 'onTrack' : (prog >= 40 ? 'atRisk' : 'maintaining'))))}</td>
-                  <td style="max-width:240px;">${missingHtml}</td>
-                  <td style="max-width:260px;">
+                  <td data-label="${es ? 'Tiempo y complejidad' : 'ETA & complexity'}" style="min-width:150px;">${etaHtml}</td>
+                  <td data-label="${t('status')}">${renderStatusBadge(a.status || (prog >= 100 ? 'promoted' : (prog >= 70 ? 'onTrack' : (prog >= 40 ? 'atRisk' : 'maintaining'))))}</td>
+                  <td data-label="${es ? 'Requisitos faltantes' : 'Missing criteria'}" style="max-width:240px;">${missingHtml}</td>
+                  <td data-label="${t('actionPlan')}" style="max-width:260px;">
                     <div class="action-plan-text" style="font-size:0.78rem;" title="${actionText}">
                       💡 ${actionText}
                     </div>
@@ -1931,6 +1921,170 @@ function renderPredictionsPage() {
       </div>
     </details>
   `;
+}
+
+// ───────────── Filtros por columna de la tabla de predicciones ─────────────
+const PRED_FILTER_KEYS = ['q', 'current', 'high', 'target', 'prob', 'eta', 'cx', 'status', 'missing', 'plan'];
+
+function predFilters() {
+  if (!AppState.predF) AppState.predF = {};
+  return AppState.predF;
+}
+
+function predActiveFilterCount() {
+  const f = predFilters();
+  return PRED_FILTER_KEYS.filter(k => f[k]).length;
+}
+
+// Valores derivados de un afiliado, iguales a los que muestra la tabla
+function predDerive(a) {
+  const cache = AppState._pdCache || (AppState._pdCache = new WeakMap());
+  const hit = cache.get(a);
+  if (hit) return hit;
+  const out = predDeriveRaw(a);
+  cache.set(a, out);
+  return out;
+}
+
+function predDeriveRaw(a) {
+  const fc = (a.forecast && a.forecast.eligible) ? a.forecast : null;
+  const prog = fc ? (a.predictionScore || 0) : (a.predictionScore || a.advancementEval?.progress || 0);
+  const status = a.status || (prog >= 100 ? 'promoted' : (prog >= 70 ? 'onTrack' : (prog >= 40 ? 'atRisk' : 'maintaining')));
+  let eta = 'none';
+  if (fc && fc.etaMonths != null) eta = fc.etaMonths === 0 ? 'now' : (fc.etaMonths <= 3 ? '1-3' : (fc.etaMonths <= 6 ? '4-6' : '7+'));
+  let missing = 'none';
+  if (fc && fc.bottleneck && fc.bottleneck.key) missing = fc.bottleneck.key;
+  else if (a.advancementEval?.isReady || prog >= 100) missing = 'ok';
+  const reqs = (a.advancementEval?.missingRequirements || []).join(' ');
+  const plan = a.advancementEval?.reason || a.actionPlan?.[AppState.currentLang] || '';
+  return { fc, prog, status, eta, cx: fc ? String(fc.complexity) : 'none', missing, text: (reqs + ' ' + plan).toLowerCase(), targetId: a.targetRankId || a.targetRank || '' };
+}
+
+function predNorm(s) {
+  return String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+}
+
+function predApplyFilters(list) {
+  const f = predFilters();
+  if (!predActiveFilterCount()) return list;
+  const q = predNorm(f.q).trim();
+  const plan = predNorm(f.plan).trim();
+  return list.filter(a => {
+    const d = predDerive(a);
+    if (q && !predNorm(a.name + ' ' + a.id + ' ' + (a.department || '')).includes(q)) return false;
+    if (f.current && a.rankId !== f.current) return false;
+    if (f.high && a.highestRank !== f.high) return false;
+    if (f.target && d.targetId !== f.target) return false;
+    if (f.prob) {
+      const p = d.prog;
+      if (f.prob === 'ready' && p < 100) return false;
+      if (f.prob === 'high' && !(p >= 50 && p < 100)) return false;
+      if (f.prob === 'mid' && !(p >= 20 && p < 50)) return false;
+      if (f.prob === 'low' && !(p < 20)) return false;
+    }
+    if (f.eta && d.eta !== f.eta) return false;
+    if (f.cx && d.cx !== f.cx) return false;
+    if (f.status && d.status !== f.status) return false;
+    if (f.missing && d.missing !== f.missing) return false;
+    if (plan && !predNorm(d.text).includes(plan)) return false;
+    return true;
+  });
+}
+
+// Opciones de los selectores: solo lo que existe en la lista actual, con su conteo
+function predBuildFilterOptions(list, es) {
+  const count = (fn) => { const m = new Map(); list.forEach(a => { const k = fn(a); if (k) m.set(k, (m.get(k) || 0) + 1); }); return m; };
+  const rankOpts = (m) => RANKS.filter(r => m.has(r.id)).map(r => ({ v: r.id, l: `${getRankName(r.id)} (${m.get(r.id)})` }));
+  const cur = count(a => a.rankId), high = count(a => a.highestRank);
+  const tgtCount = count(a => predDerive(a).targetId);
+  const tgt = RANKS.filter(r => tgtCount.has(r.id)).map(r => ({ v: r.id, l: `${getRankName(r.id)} (${tgtCount.get(r.id)})` }));
+  const stLabel = { onTrack: es ? 'En camino' : 'On track', atRisk: es ? 'En riesgo' : 'At risk', stalled: es ? 'Estancado' : 'Stalled', promoted: es ? 'Promovido / listo' : 'Promoted / ready', maintaining: es ? 'Manteniendo' : 'Maintaining', below_highrank: es ? 'Recalificando' : 'Requalifying', preferred_customer: es ? 'Cliente preferente' : 'Preferred customer', no_current_data: es ? 'Sin datos del mes' : 'No data this month' };
+  const st = count(a => predDerive(a).status);
+  const etaLabel = { now: es ? 'Este mes' : 'This month', '1-3': es ? '1 a 3 meses' : '1-3 months', '4-6': es ? '4 a 6 meses' : '4-6 months', '7+': es ? 'Más de 6 meses' : '6+ months', none: es ? 'Sin tendencia' : 'No trend' };
+  const eta = count(a => predDerive(a).eta);
+  const cxLabel = { 1: es ? 'Muy fácil' : 'Very easy', 2: es ? 'Fácil' : 'Easy', 3: es ? 'Moderada' : 'Moderate', 4: es ? 'Exigente' : 'Demanding', 5: es ? 'Muy difícil' : 'Very hard', none: es ? 'Sin pronóstico' : 'No forecast' };
+  const cx = count(a => predDerive(a).cx);
+  const msLabel = { vp: es ? 'VP personal' : 'Personal VP', lp3: es ? 'LP en 3 niveles' : '3-level LP', ov: es ? 'OV organizacional' : 'Org volume', front: es ? 'Inscritos frontales' : 'Frontline enrollees', enrolled: es ? 'Inscritos totales' : 'Total enrollees', legs: es ? 'Piernas' : 'Legs', hidden: es ? 'Requisito no visible' : 'Hidden requirement', ok: es ? 'Cumple todo' : 'All met', none: es ? 'Sin dato' : 'No data' };
+  const ms = count(a => predDerive(a).missing);
+  const pr = { ready: 0, high: 0, mid: 0, low: 0 };
+  list.forEach(a => { const p = predDerive(a).prog; pr[p >= 100 ? 'ready' : p >= 50 ? 'high' : p >= 20 ? 'mid' : 'low']++; });
+  const fromMap = (m, labels, order) => order.filter(k => m.has(String(k))).map(k => ({ v: String(k), l: `${labels[k] || k} (${m.get(String(k))})` }));
+  return {
+    current: rankOpts(cur), high: rankOpts(high), target: tgt,
+    prob: [
+      { v: 'ready', l: `${es ? 'Listos (100%)' : 'Ready (100%)'} (${pr.ready})` },
+      { v: 'high', l: `${es ? 'Alta (50–99%)' : 'High (50–99%)'} (${pr.high})` },
+      { v: 'mid', l: `${es ? 'Media (20–49%)' : 'Medium (20–49%)'} (${pr.mid})` },
+      { v: 'low', l: `${es ? 'Baja (<20%)' : 'Low (<20%)'} (${pr.low})` }
+    ],
+    eta: fromMap(eta, etaLabel, ['now', '1-3', '4-6', '7+', 'none']),
+    cx: fromMap(cx, cxLabel, [1, 2, 3, 4, 5, 'none']),
+    status: fromMap(st, stLabel, ['promoted', 'onTrack', 'atRisk', 'maintaining', 'below_highrank', 'stalled', 'no_current_data', 'preferred_customer']),
+    missing: fromMap(ms, msLabel, ['vp', 'lp3', 'ov', 'front', 'enrolled', 'legs', 'hidden', 'ok', 'none'])
+  };
+}
+
+function renderPredFilterBar(opts, total, shown, es) {
+  const f = predFilters();
+  const sel = (key, label, items) => `
+    <label class="pf-field">
+      <span>${label}</span>
+      <select class="form-control form-control-sm" onchange="setPredFilter('${key}', this.value)">
+        <option value="">${es ? 'Todos' : 'All'}</option>
+        ${items.map(o => `<option value="${o.v}" ${f[key] === o.v ? 'selected' : ''}>${o.l}</option>`).join('')}
+      </select>
+    </label>`;
+  const txt = (key, label, ph) => `
+    <label class="pf-field pf-wide">
+      <span>${label}</span>
+      <input id="pf_${key}" type="search" class="form-control form-control-sm" placeholder="${ph}" value="${String(f[key] || '').replace(/"/g, '&quot;')}" oninput="setPredFilterDebounced('${key}', this.value)">
+    </label>`;
+  const n = predActiveFilterCount();
+  return `
+    <div class="pred-filters">
+      <div class="pf-grid">
+        ${txt('q', es ? 'Nombre / ID / depto.' : 'Name / ID / dept.', es ? 'Buscar afiliado…' : 'Search affiliate…')}
+        ${sel('current', es ? 'Rango actual' : 'Current rank', opts.current)}
+        ${sel('high', 'HighRank', opts.high)}
+        ${sel('target', es ? 'Meta superior' : 'Target rank', opts.target)}
+        ${sel('prob', es ? 'Probabilidad (3 meses)' : 'Probability (3 mo)', opts.prob)}
+        ${sel('eta', es ? 'Tiempo estimado' : 'Estimated time', opts.eta)}
+        ${sel('cx', es ? 'Complejidad' : 'Complexity', opts.cx)}
+        ${sel('status', es ? 'Estado' : 'Status', opts.status)}
+        ${sel('missing', es ? 'Requisito que más retrasa' : 'Main bottleneck', opts.missing)}
+        ${txt('plan', es ? 'Requisitos / plan de acción' : 'Requirements / action plan', es ? 'Palabra clave…' : 'Keyword…')}
+      </div>
+      <div class="pf-foot">
+        <span>${es ? `${shown.toLocaleString()} de ${total.toLocaleString()} afiliados` : `${shown.toLocaleString()} of ${total.toLocaleString()} affiliates`}${n ? ` · <b>${n}</b> ${es ? (n === 1 ? 'filtro activo' : 'filtros activos') : (n === 1 ? 'active filter' : 'active filters')}` : ''}</span>
+        ${n ? `<button class="btn btn-ghost btn-sm" onclick="clearPredFilters()">✖ ${es ? 'Limpiar filtros' : 'Clear filters'}</button>` : ''}
+      </div>
+    </div>`;
+}
+
+let _predFilterTimer = null;
+function setPredFilterDebounced(key, val) {
+  clearTimeout(_predFilterTimer);
+  _predFilterTimer = setTimeout(() => setPredFilter(key, val), 250);
+}
+
+function setPredFilter(key, val) {
+  predFilters()[key] = val;
+  AppState.predPage = 1;
+  const area = document.getElementById('contentArea');
+  if (!area) return;
+  const focusId = (key === 'q' || key === 'plan') ? 'pf_' + key : null;
+  area.innerHTML = renderPredictionsPage();
+  if (focusId) {                       // al escribir, conserva el cursor en el campo
+    const el = document.getElementById(focusId);
+    if (el) { el.focus(); const n = el.value.length; try { el.setSelectionRange(n, n); } catch (e) { /* tipo search */ } }
+  }
+}
+
+function clearPredFilters() {
+  AppState.predF = {};
+  AppState.predPage = 1;
+  const area = document.getElementById('contentArea');
+  if (area) area.innerHTML = renderPredictionsPage();
 }
 
 function setPredTab(tab) {

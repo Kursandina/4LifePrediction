@@ -303,7 +303,9 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
     AUTH_OPEN_API = ('/api/auth/config', '/api/auth/google', '/api/auth/logout', '/api/auth/me')
     # Rutas que no dependen de un país concreto
     COUNTRY_FREE = ('/api/auth/', '/api/admin/', '/api/countries')
-    ADMIN_API_PREFIXES = ('/api/upload', '/api/process', '/api/admin', '/api/email', '/api/contacts')
+    ADMIN_API_PREFIXES = ('/api/admin', '/api/email', '/api/contacts')
+    # Cargar archivos y procesar: administradores, o usuarios con permiso de edición sobre el país elegido
+    EDIT_API_PREFIXES = ('/api/upload', '/api/process')
 
     CSP = ("default-src 'self'; "
            "script-src 'self' 'unsafe-inline' https://accounts.google.com https://cdn.sheetjs.com; "
@@ -378,6 +380,12 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
             return bool(u and u['role'] == 'admin')
         return self._is_local_request()
 
+    def _edit_ok(self, user):
+        """Cargar/procesar datos del país actual: admin o permiso de edición sobre ese país."""
+        if not auth.auth_enabled():
+            return self._is_local_request()
+        return auth.can_edit_country(user, countries.current())
+
     def _gate(self, parsed, method):
         """True si la petición puede continuar; si no, ya respondió."""
         path = parsed.path
@@ -395,7 +403,12 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
             if path.startswith(self.ADMIN_API_PREFIXES) and not self._admin_ok():
                 self.send_json({'error': 'forbidden', 'message': 'Solo administradores.'}, status=403)
                 return False
-            return self._select_country(parsed, user) is not None
+            if self._select_country(parsed, user) is None:
+                return False
+            if path.startswith(self.EDIT_API_PREFIXES) and not self._edit_ok(user):
+                self.send_json({'error': 'forbidden', 'message': 'Solo puedes ver este país; no tienes permiso para editarlo.'}, status=403)
+                return False
+            return True
         policy = self._static_policy(path)
         if policy == 'deny':
             self.send_json({'error': 'not_found'}, status=404)
@@ -453,7 +466,8 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
                 except Exception as e:
                     cfg_err = str(e)
                 user_info = ({'email': u['email'], 'name': u['name'], 'role': u['role'], 'open': bool(u.get('open')),
-                              'countries': u.get('countries') or ['*']} if u else None)
+                              'countries': u.get('countries') or ['*'],
+                              'editCountries': u.get('editCountries') or []} if u else None)
                 return self.send_json({'enabled': auth.auth_enabled(), 'clientId': auth.client_id() or None,
                                        'chunkedUpload': storage.enabled(),
                                        'serverless': bool(os.environ.get('VERCEL')),
@@ -464,7 +478,8 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
                 if not u:
                     return self.send_json({'error': 'auth_required'}, status=401) or True
                 return self.send_json({'email': u['email'], 'name': u['name'], 'role': u['role'], 'open': bool(u.get('open')),
-                                       'countries': u.get('countries') or ['*']}) or True
+                                       'countries': u.get('countries') or ['*'],
+                                       'editCountries': u.get('editCountries') or []}) or True
             if path == '/api/auth/google' and method == 'POST':
                 if not auth.LOGIN_LIMITER.allow(self._client_ip()):
                     return self.send_json({'error': 'rate_limited', 'message': 'Demasiados intentos. Espera un minuto.'}, status=429) or True
@@ -537,9 +552,18 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
                         else:   # al cambiar solo el rol se conservan sus países
                             prev = next((x for x in auth.list_users() if x['email'] == email_), None)
                             allowed = prev.get('countries') if prev else None
-                        auth.set_user(body.get('email'), body.get('role', 'viewer'), u['email'], allowed)
+                        if 'editCountries' in body:
+                            editable = body.get('editCountries')
+                            if isinstance(editable, list):
+                                bad = [x for x in editable if str(x) != '*' and not countries.valid(str(x))]
+                                if bad:
+                                    raise ValueError('País desconocido: ' + ', '.join(str(b)[:8] for b in bad))
+                        else:
+                            prev = next((x for x in auth.list_users() if x['email'] == email_), None)
+                            editable = prev.get('editCountries') if prev else None
+                        auth.set_user(body.get('email'), body.get('role', 'viewer'), u['email'], allowed, editable)
                         auth.audit('user_set', by=u['email'], email=email_, role=body.get('role', 'viewer'),
-                                   countries=allowed if allowed is not None else ['*'])
+                                   countries=allowed if allowed is not None else ['*'], editCountries=editable or [])
                     return self.send_json({'success': True, 'users': auth.list_users()}) or True
         except ValueError as e:
             return self.send_json({'success': False, 'error': str(e), 'message': str(e)}, status=400) or True
