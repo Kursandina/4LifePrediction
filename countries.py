@@ -190,14 +190,19 @@ def _lookup(code):
         return {}, {}
     k = id(g)
     if k not in _lookup_cache:
-        by, names = {}, {}
+        by, names, suffix = {}, {}, {}
         for d in g.get('depts', []):
             names[d['code']] = d['name']
-            keys = {d['name'], d['code'], d['code'].split('-')[-1] if '-' in d['code'] else None, *d.get('aliases', [])}
-            for s in keys:
+            for s in {d['name'], d['code'], *d.get('aliases', [])}:
                 n = _norm(s)
                 if n:
                     by.setdefault(n, d['code'])
+            if '-' in d['code']:
+                suffix.setdefault(_norm(d['code'].split('-')[-1]), []).append(d['code'])
+        # Abreviatura (parte final del código): en regiones con varios países puede repetirse; solo se usa si es única
+        for n, codes in suffix.items():
+            if n and len(codes) == 1:
+                by.setdefault(n, codes[0])
         _lookup_cache[k] = (by, names)
     return _lookup_cache[k]
 

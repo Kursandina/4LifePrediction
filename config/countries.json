@@ -1,16 +1,10 @@
 {
-  "_comentario": "Países soportados. Los requisitos de rango son los mismos del plan Colombia salvo que un país defina 'rankOverrides'. 'geo' es el archivo de data/geo/ con el mapa. Se pueden crear países nuevos desde la app (Administrar países) o agregándolos aquí.",
+  "_comentario": "Regiones soportadas: Colombia, Venezuela, Brasil y Centroamérica (Guatemala, Honduras, El Salvador, Nicaragua, Costa Rica, Panamá y Belice juntos). Los requisitos de rango son los mismos del plan Colombia salvo que un país defina 'rankOverrides'. 'geo' es el archivo de data/geo/ con el mapa. Se pueden crear países nuevos desde la app (Administrar países) o agregándolos aquí.",
   "default": "CO",
   "countries": [
     { "code": "CO", "name": "Colombia",    "flag": "🇨🇴", "currency": "COP", "geo": "colombia.json", "deptMatch": "dane" },
     { "code": "VE", "name": "Venezuela",   "flag": "🇻🇪", "currency": "USD", "geo": "ve.json" },
-    { "code": "GT", "name": "Guatemala",   "flag": "🇬🇹", "currency": "USD", "geo": "gt.json" },
-    { "code": "HN", "name": "Honduras",    "flag": "🇭🇳", "currency": "USD", "geo": "hn.json" },
-    { "code": "SV", "name": "El Salvador", "flag": "🇸🇻", "currency": "USD", "geo": "sv.json" },
-    { "code": "NI", "name": "Nicaragua",   "flag": "🇳🇮", "currency": "USD", "geo": "ni.json" },
-    { "code": "CR", "name": "Costa Rica",  "flag": "🇨🇷", "currency": "USD", "geo": "cr.json" },
-    { "code": "PA", "name": "Panamá",      "flag": "🇵🇦", "currency": "USD", "geo": "pa.json" },
-    { "code": "BZ", "name": "Belice",      "flag": "🇧🇿", "currency": "USD", "geo": "bz.json" },
-    { "code": "BR", "name": "Brasil",      "flag": "🇧🇷", "currency": "USD", "geo": "br.json" }
+    { "code": "BR", "name": "Brasil",      "flag": "🇧🇷", "currency": "USD", "geo": "br.json" },
+    { "code": "CA", "name": "Centroamérica", "flag": "🌎", "currency": "USD", "geo": "ca.json" }
   ]
 }

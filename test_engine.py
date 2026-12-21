@@ -887,7 +887,8 @@ class MultiCountryTests(unittest.TestCase):
     def test_catalog_and_paths(self):
         c = self.countries
         codes = {x['code'] for x in c.list_countries()}
-        self.assertTrue({'CO', 'VE', 'GT', 'HN', 'SV', 'NI', 'CR', 'PA', 'BZ', 'BR'} <= codes)
+        self.assertTrue({'CO', 'VE', 'BR', 'CA'} <= codes)
+        self.assertFalse({'GT', 'HN', 'SV', 'NI', 'CR', 'PA', 'BZ'} & codes)   # Centroamérica va junta
         self.assertEqual(c.get('VE')['currency'], 'USD')
         self.assertEqual(c.get('CO')['currency'], 'COP')
         self.assertTrue(c.dataset_file('CO').endswith('dataset.json'))          # compatibilidad con lo ya cargado
@@ -897,7 +898,7 @@ class MultiCountryTests(unittest.TestCase):
 
     def test_maps_exist_and_match_departments(self):
         c = self.countries
-        for code in ('VE', 'GT', 'HN', 'SV', 'NI', 'CR', 'PA', 'BZ', 'BR'):
+        for code in ('VE', 'CA', 'BR'):
             g = c.geo(code)
             self.assertTrue(g and g['depts'] and g['viewBox'], code)
             for d in g['depts']:
@@ -905,7 +906,10 @@ class MultiCountryTests(unittest.TestCase):
         self.assertEqual(c.dept_code('Zulia', 'VE'), 'VE-V')
         self.assertEqual(c.dept_code('ESTADO ZULIA', 'VE'), 'VE-V')
         self.assertEqual(c.dept_code('Caracas', 'VE'), 'VE-A')
-        self.assertEqual(c.dept_code('San José', 'CR'), 'CR-SJ')
+        self.assertEqual(c.dept_code('San José', 'CA'), 'CR-SJ')
+        self.assertEqual(c.dept_code('Guatemala', 'CA'), 'GT-GU')
+        self.assertEqual(c.dept_code('Tegucigalpa', 'CA'), 'HN-FM')
+        self.assertEqual(c.dept_code('San Salvador', 'CA'), 'SV-SS')
         self.assertEqual(c.dept_code('Sao Paulo', 'BR'), 'BR-SP')
         self.assertIsNone(c.dept_code('Narnia', 'VE'))
 

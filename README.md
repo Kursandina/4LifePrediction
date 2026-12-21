@@ -216,7 +216,7 @@ La página **Accesos** muestra también el registro de auditoría.
 
 La app maneja un país a la vez, con selector arriba a la derecha. **Cada país tiene sus propios reportes (Target y Distributor Performance), dataset, pronósticos y snapshots**: cargar uno no toca a los demás. Colombia conserva los datos y rutas originales.
 
-* **Países incluidos** (`config/countries.json`): Colombia (COP) y, en USD, Venezuela, Guatemala, Honduras, El Salvador, Nicaragua, Costa Rica, Panamá, Belice y Brasil. Los requisitos de rango son los del plan Colombia.
+* **Países incluidos** (`config/countries.json`): Colombia (COP) y, en USD, Venezuela, Brasil y **Centroamérica** (`CA`: Guatemala, Honduras, El Salvador, Nicaragua, Costa Rica, Panamá y Belice juntos, con un solo mapa, dataset y reportes). Los requisitos de rango son los del plan Colombia.
 * **Crear otro país:** *Accesos → Países → Crear país* (código ISO de 2 letras, nombre y moneda). Sin mapa funciona igual; solo no se dibuja el mapa por departamento.
 * **Importar:** elige el país en el selector y sube/procesa sus dos reportes en *Importar Datos* (API: `?country=XX`). Con login activo, la subida en carpeta local usa `import/<PAÍS>/` para países distintos de Colombia.
 * **Accesos por país:** en *Accesos* cada usuario puede tener "Todos" o una lista de países. Los administradores ven todo.

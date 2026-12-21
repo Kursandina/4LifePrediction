@@ -68,10 +68,21 @@ def rings_of(geom):
     return geom['coordinates']          # MultiPolygon: lista de polígonos (cada uno, lista de anillos)
 
 
+# Regiones que juntan varios países en un solo mapa (misma proyección): región -> países miembros
+GROUPS = {
+    'ca': ['gt', 'hn', 'sv', 'ni', 'cr', 'pa', 'bz'],     # Centroamérica
+}
+
+
 def build(code, src_dir, out_dir):
-    fname, prefix, skip, capital, aliases = CONFIG[code]
-    gj = json.load(open(os.path.join(src_dir, fname), encoding='utf-8'))
-    feats = [f for f in gj['features'] if str(f['properties']['id']).startswith(prefix) and f['properties']['id'] not in skip]
+    members = GROUPS.get(code, [code])
+    feats, aliases, capital = [], {}, ''
+    for m in members:
+        fname, prefix, skip, cap, al = CONFIG[m]
+        gj = json.load(open(os.path.join(src_dir, fname), encoding='utf-8'))
+        feats += [f for f in gj['features'] if str(f['properties']['id']).startswith(prefix) and f['properties']['id'] not in skip]
+        aliases.update(al)
+        capital = capital or (cap if code not in GROUPS else '')   # una región no resalta una sola capital
     pts = [pt for f in feats for poly in rings_of(f['geometry']) for ring in poly for pt in ring]
     lon0, lon1 = min(p[0] for p in pts), max(p[0] for p in pts)
     lat0, lat1 = min(p[1] for p in pts), max(p[1] for p in pts)
@@ -123,5 +134,6 @@ if __name__ == '__main__':
     src = sys.argv[1]
     out = sys.argv[2] if len(sys.argv) > 2 else os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'data', 'geo')
     os.makedirs(out, exist_ok=True)
-    for c in CONFIG:
+    members = {m for g in GROUPS.values() for m in g}
+    for c in [c for c in CONFIG if c not in members] + list(GROUPS):
         print(c, *build(c, src, out))
