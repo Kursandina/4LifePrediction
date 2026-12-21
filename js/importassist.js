@@ -45,6 +45,35 @@ function iaBar(stage, pct) {
     </div>`;
 }
 
+// Mensaje claro según el código HTTP y el texto que devolvió el servidor (Vercel responde texto plano, no JSON,
+// cuando la función se cae: "An error occurred…", "Request Entity Too Large", "FUNCTION_INVOCATION_TIMEOUT"…)
+function iaHttpError(status, txt) {
+  const t = String(txt || '').slice(0, 300);
+  if (status === 504 || status === 408 || /timeout|timed out|FUNCTION_INVOCATION_TIMEOUT/i.test(t)) {
+    return iaL('⏱️ El servidor tardó demasiado y cortó el proceso (límite de tiempo de la nube). Los reportes son muy grandes: procésalos desde la versión local (python server.py), sube los reportes en .csv.gz (carga más rápido que Excel) o sube el plan de Vercel para ampliar el límite.',
+      '⏱️ The server took too long and stopped (cloud time limit). The reports are too large: process them with the local version (python server.py), upload .csv.gz files (faster than Excel) or upgrade the Vercel plan to raise the limit.');
+  }
+  if (status === 413 || /too large|payload|entity/i.test(t)) {
+    return iaL('📦 El archivo es demasiado grande para subirlo así. Comprímelo a .csv.gz o súbelo desde la versión local.',
+      '📦 The file is too large to upload this way. Compress it to .csv.gz or upload it from the local version.');
+  }
+  if (status === 401 || status === 403) {
+    return iaL('🔒 Tu sesión venció o no tienes permiso. Vuelve a iniciar sesión.', '🔒 Your session expired or you lack permission. Sign in again.');
+  }
+  if (status >= 500 || /^\s*An error o/i.test(t) || /out of memory|MemoryError|FUNCTION_INVOCATION_FAILED/i.test(t)) {
+    return iaL('💥 El servidor se cayó al procesar (casi siempre por falta de memoria con reportes grandes). Prueba con .csv.gz, procésalos desde la versión local (python server.py) o reintenta en unos minutos.',
+      '💥 The server crashed while processing (usually out of memory with large reports). Try .csv.gz, process from the local version (python server.py) or retry in a few minutes.');
+  }
+  return iaL('Respuesta inesperada del servidor (' + status + '). Reintenta o revisa los logs.', 'Unexpected server response (' + status + '). Retry or check the logs.');
+}
+
+// Lee la respuesta como JSON; si el servidor devolvió texto/HTML lanza un mensaje claro en vez de "Unexpected token…"
+async function iaJson(r) {
+  const txt = await r.text();
+  try { return JSON.parse(txt); } catch (e) { /* no era JSON */ }
+  throw new Error(iaHttpError(r.status, txt));
+}
+
 // ───────────── Procesar (en segundo plano en local, síncrono en Vercel serverless) ─────────────
 async function iaProcess(force, host) {
   host = host || 'serverProcessStatus';
@@ -57,7 +86,7 @@ async function iaProcess(force, host) {
     let warning = null;
     if (isServerless) {
       const r = await fetch('/api/process' + (force ? '?force=1' : ''), { method: 'POST', credentials: 'same-origin' });
-      const d = await r.json();
+      const d = await iaJson(r);
       if (!r.ok || !d.success) {
         const msg = d.error || d.message || 'No se pudo procesar';
         const canForce = /forzar/i.test(msg);
@@ -69,7 +98,7 @@ async function iaProcess(force, host) {
       warning = d.warning || null;
     } else {
       const r = await fetch('/api/process?async=1' + (force ? '&force=1' : ''), { method: 'POST', credentials: 'same-origin' });
-      const d = await r.json();
+      const d = await iaJson(r);
       if (!d.started && !d.running) {
         iaPaint(host, `❌ ${iaEsc(d.message || d.error || 'No se pudo iniciar el procesamiento')}`, 'err');
         if (btn) btn.disabled = false;
@@ -80,7 +109,7 @@ async function iaProcess(force, host) {
       do {
         await new Promise(resWait => setTimeout(resWait, 700));
         const sr = await fetch('/api/process/status', { cache: 'no-store', credentials: 'same-origin' });
-        st = await sr.json();
+        st = await iaJson(sr);
         if (st.running) iaPaint(host, iaBar(st.stage, st.pct));
       } while (st.running);
 
@@ -108,7 +137,8 @@ async function iaProcess(force, host) {
     if (typeof showToast === 'function') showToast(iaL('Datos actualizados', 'Data updated'), 'success');
     return true;
   } catch (e) {
-    iaPaint(host, `❌ ${iaEsc(e.message)}`, 'err');
+    const net = e instanceof SyntaxError ? iaHttpError(500, '') : e instanceof TypeError ? iaL('No se pudo conectar con el servidor. Revisa tu internet y reintenta.', 'Could not reach the server. Check your connection and retry.') : e.message;
+    iaPaint(host, `❌ ${iaEsc(net)}`, 'err');
     if (btn) btn.disabled = false;
     return false;
   }
@@ -131,9 +161,10 @@ async function iaUploadChunked(file, onProgress) {
       try { r = await fetch(url, { method: 'POST', body: blob, credentials: 'same-origin' }); break; }
       catch (e) { if (attempt === 2) throw new Error('No se pudo conectar con el servidor'); }
     }
-    let d = {};
-    try { d = await r.json(); } catch (e) { /* respuesta no JSON */ }
-    if (!r.ok) throw new Error(d.message || ('Error ' + r.status));
+    const raw = await r.text();
+    let d = null;
+    try { d = JSON.parse(raw); } catch (e) { /* respuesta no JSON */ }
+    if (!r.ok || !d) throw new Error((d && d.message) || iaHttpError(r.status, raw));
     last = d;
     onProgress((i + 1) / total);
   }
@@ -164,9 +195,9 @@ async function iaUploadOne(file, onProgress, onStage) {
     xhr.open('POST', '/api/upload?name=' + encodeURIComponent(uploadFile.name) + (typeof CT !== 'undefined' && CT.code ? '&country=' + encodeURIComponent(CT.code) : ''));
     xhr.upload.onprogress = e => { if (e.lengthComputable) onProgress(e.loaded / e.total); };
     xhr.onload = () => {
-      let d = {};
+      let d = null;
       try { d = JSON.parse(xhr.responseText); } catch (e) { /* respuesta no JSON */ }
-      xhr.status === 200 ? resolve(d) : reject(new Error(d.message || ('Error ' + xhr.status)));
+      xhr.status === 200 && d ? resolve(d) : reject(new Error((d && d.message) || iaHttpError(xhr.status, xhr.responseText)));
     };
     xhr.onerror = () => reject(new Error('No se pudo conectar con el servidor local'));
     xhr.send(uploadFile);
