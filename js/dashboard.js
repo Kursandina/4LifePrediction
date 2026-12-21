@@ -244,7 +244,7 @@ function renderDashboard() {
       <div class="ai-text">
         <div class="ai-title">${dbL('Lectura rápida de la red', 'Network at a glance')}</div>
         <div class="ai-desc">
-          ${net ? `${dbL('Sobre', 'Across')} <strong>${dbFmt(net.totalNetwork)}</strong> ${dbL('afiliados de Colombia, el último mes cerrado hubo', 'affiliates in Colombia, last closed month had')} <strong>${dbFmt(net.active[nLast])}</strong> ${dbL('activos', 'active')} (${dbPct(net.active[nLast], net.totalNetwork)}%) ${dbL('y una retención de', 'and retention of')} <strong>${net.retention[nLast]}%</strong>. ` : ''}
+          ${net ? `${dbL('Sobre', 'Across')} <strong>${dbFmt(net.totalNetwork)}</strong> ${dbL('afiliados de ' + ctName() + ', el último mes cerrado hubo', 'affiliates in ' + ctName() + ', last closed month had')} <strong>${dbFmt(net.active[nLast])}</strong> ${dbL('activos', 'active')} (${dbPct(net.active[nLast], net.totalNetwork)}%) ${dbL('y una retención de', 'and retention of')} <strong>${net.retention[nLast]}%</strong>. ` : ''}
           ${dbL('Hoy hay', 'There are')} <strong>${fs.readyNow.length}</strong> ${dbL('afiliados que cierran rango este mes y', 'affiliates ranking up this month and')} <strong>${fs.expected3.toFixed(1)}</strong> ${dbL('avances esperados en 3 meses', 'expected advances in 3 months')}.
           ${topBn ? `${dbL('El principal cuello de botella entre quienes ya están en carrera es', 'The main bottleneck among those in the race is')} <strong>${bnNames[topBn[0]] || topBn[0]}</strong> (${topBn[1]} ${dbL('afiliados', 'affiliates')}).` : ''}
           ${fs.requal ? `<br><span style="color:var(--text-muted); font-size:0.8rem;">${fs.requal} ${dbL('afiliados están por debajo de su rango más alto y primero deben recalificar.', 'affiliates are below their highest rank and must requalify first.')}</span>` : ''}
@@ -301,7 +301,7 @@ function renderDashboard() {
         <div class="card-header">
           <div>
             <div class="card-title">${dbL('Activos por departamento', 'Active by department')}</div>
-            <div class="card-subtitle">${dbL('Mapa de Colombia · último mes cerrado · pasa el cursor sobre un departamento', 'Colombia map · last closed month · hover a department')}</div>
+            <div class="card-subtitle">${dbL('Mapa de ' + ctName() + ' · último mes cerrado · pasa el cursor sobre una región', ctName() + ' map · last closed month · hover a region')}</div>
           </div>
           <div class="pill-switch" id="dbMapSwitch">
             <button data-m="active" class="active" onclick="dbSetMapMetric('active')">${dbL('Activos', 'Active')}</button>
@@ -568,13 +568,14 @@ function dbMirrorWarn() {
 }
 
 
-// ───────────── Mapa de Colombia por departamento ─────────────
+// ───────────── Mapa del país por departamento / estado / provincia ─────────────
 const DB_MAP = { metric: 'active', geo: null, loading: null };
 
 function dbLoadGeo() {
   if (DB_MAP.geo) return Promise.resolve(DB_MAP.geo);
   if (!DB_MAP.loading) {
-    DB_MAP.loading = fetch('/data/geo/colombia.json').then(r => r.json()).then(g => (DB_MAP.geo = g)).catch(() => null);
+    const url = (typeof ctGeoUrl === 'function' && ctGeoUrl()) || (typeof ctGeoUrl === 'function' ? null : '/data/geo/colombia.json');
+    DB_MAP.loading = url ? fetch(url).then(r => r.json()).then(g => (DB_MAP.geo = g)).catch(() => null) : Promise.resolve(null);
   }
   return DB_MAP.loading;
 }
@@ -617,13 +618,14 @@ async function dbDrawMap() {
     const t = metric === 'active' ? Math.sqrt(v / maxV) : v / maxV;
     return `<path d="${g.d}" data-code="${g.code}" fill="${d && v > 0 ? dbMapColor(0.08 + 0.92 * t) : 'var(--track-bg)'}" stroke="var(--bg-card, #fff)" stroke-width="1.1" stroke-linejoin="round" style="cursor:pointer; transition:opacity .15s;"/>`;
   }).join('');
-  const labels = geo.depts.filter(g => topCodes.has(g.code) && g.code !== '11').map(g => {
+  const capCode = (geo.capital !== undefined) ? geo.capital : '11';
+  const labels = geo.depts.filter(g => topCodes.has(g.code) && g.code !== capCode).map(g => {
     const v = val(byCode[g.code]);
     const t = metric === 'active' ? Math.sqrt(v / maxV) : v / maxV;
     return `<text x="${g.cx}" y="${g.cy + 4}" text-anchor="middle" font-size="12" font-weight="700" fill="${t > 0.45 ? '#fff' : '#3b2a8c'}" pointer-events="none">${fmt(v)}</text>`;
   }).join('');
-  const bog = geo.depts.find(g => g.code === '11');
-  const bogMark = bog ? `<circle cx="${bog.cx}" cy="${bog.cy}" r="7" fill="${dbMapColor(0.08 + 0.92 * (metric === 'active' ? Math.sqrt(val(byCode['11']) / maxV) : val(byCode['11']) / maxV))}" stroke="#1e1b4b" stroke-width="1.6" data-code="11" style="cursor:pointer;"/><text x="${bog.cx + 11}" y="${bog.cy + 4}" font-size="11" font-weight="700" fill="var(--text-primary)" pointer-events="none">Bogotá · ${fmt(val(byCode['11']))}</text>` : '';
+  const bog = capCode ? geo.depts.find(g => g.code === capCode) : null;
+  const bogMark = bog ? `<circle cx="${bog.cx}" cy="${bog.cy}" r="7" fill="${dbMapColor(0.08 + 0.92 * (metric === 'active' ? Math.sqrt(val(byCode[capCode]) / maxV) : val(byCode[capCode]) / maxV))}" stroke="#1e1b4b" stroke-width="1.6" data-code="${capCode}" style="cursor:pointer;"/><text x="${bog.cx + 11}" y="${bog.cy + 4}" font-size="11" font-weight="700" fill="var(--text-primary)" pointer-events="none">${dbEsc(capCode === '11' ? 'Bogotá' : bog.name)} · ${fmt(val(byCode[capCode]))}</text>` : '';
 
   const legend = [0, 0.25, 0.5, 0.75, 1].map(t => `<span style="display:inline-block; width:34px; height:10px; background:${dbMapColor(0.08 + 0.92 * t)};"></span>`).join('');
   const top = ranked.slice(0, 5).map((g, i) => {
@@ -641,6 +643,7 @@ async function dbDrawMap() {
         <div style="display:flex; flex-direction:column; gap:5px; margin-bottom:14px;">${top}</div>
         <div style="font-size:0.7rem; color:var(--text-muted); margin-bottom:3px;">${dbL('Menor', 'Low')} → ${dbL('Mayor', 'High')}</div>
         <div style="display:flex; border-radius:5px; overflow:hidden; margin-bottom:10px;">${legend}</div>
+        ${geo.source ? `<div style="font-size:0.66rem; color:var(--text-muted); margin-bottom:6px;">${dbL('Mapa', 'Map')}: ${dbEsc(geo.source)}</div>` : ''}
         ${unm ? `<div style="font-size:0.7rem; color:var(--text-muted);">${dbFmt(unm)} ${dbL('activos sin departamento reconocido no se pintan.', 'active affiliates without a recognised department are not drawn.')}</div>` : ''}
       </div>
     </div>

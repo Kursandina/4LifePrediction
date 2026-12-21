@@ -127,7 +127,7 @@ function rpAffiliateHtml(a) {
   }
 
   return `<div class="page">
-    <div class="hero"><div class="brand"><span>4Life Colombia</span><span>${rpEsc(rpMonthLabel())}</span></div>
+    <div class="hero"><div class="brand"><span>4Life ${rpEsc(typeof ctName === 'function' ? ctName() : 'Colombia')}</span><span>${rpEsc(rpMonthLabel())}</span></div>
       <h1>${es ? 'Tu avance, ' : 'Your progress, '}${rpEsc(first)}</h1>
       <div class="sub">${rpEsc(name)} · ID ${rpEsc(a.id)}</div>
       <div class="chips"><span class="chip">${rank.icon} ${rpEsc(getRankName(rank.id))}</span>${next ? `<span class="chip">🎯 ${es ? 'Meta' : 'Goal'}: ${next.icon} ${rpEsc(getRankName(next.id))}${ahead >= 2 ? ` (+${ahead})` : ''}</span>` : ''}${inT && next ? `<span class="chip">${prog}% ${es ? 'completado' : 'complete'}</span>` : ''}</div></div>
@@ -194,7 +194,7 @@ function rpLeaderHtml(leader, members, o, all) {
     o.rank && o.rank !== 'all' ? `${es ? 'rango' : 'rank'} ${getRankName(o.rank)}` : ''].filter(Boolean).join(' · ');
 
   return `<div class="page">
-    <div class="hero"><div class="brand"><span>4Life Colombia</span><span>${rpEsc(rpMonthLabel())}</span></div>
+    <div class="hero"><div class="brand"><span>4Life ${rpEsc(typeof ctName === 'function' ? ctName() : 'Colombia')}</span><span>${rpEsc(rpMonthLabel())}</span></div>
       <h1>${es ? 'Tu red está en movimiento' : 'Your team is moving'}</h1>
       <div class="sub">${rpEsc(rpClean(leader.name))} · ${lr.icon} ${rpEsc(getRankName(leader.rank))} · ID ${rpEsc(leader.id)}</div>
       <div class="chips"><span class="chip">👥 ${all.length} ${es ? 'afiliados en tu red' : 'in your network'}</span><span class="chip">🔥 ${members.length} ${es ? 'cerca de avanzar' : 'close to advancing'}</span></div></div>

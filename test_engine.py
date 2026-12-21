@@ -191,7 +191,7 @@ def write_dp(path, people):
         w.writerow(head)
         for p in people:
             row = [''] * 75
-            row[0], row[2], row[7], row[10] = p['id'], p['name'], 'BOG', p['high']
+            row[0], row[2], row[7], row[10] = p['id'], p['name'], p.get('dept', 'BOG'), p['high']
             for i in range(12):
                 row[23 + i] = p['vp'][i]
                 row[35 + i] = p['lp3'][i]
@@ -657,7 +657,17 @@ class MultiRankAdvancementTests(unittest.TestCase):
         ids = [m['rankId'] for m in ev['multiRankTargets']]
         self.assertIn('builder', ids)
         self.assertIn('builder_elite', ids)
-        self.assertIn('diamond', ids)
+        # Con el progreso "justo" (penaliza el requisito mas debil) Diamante, con 2/6 inscritos, ya no se sugiere.
+        self.assertNotIn('diamond', ids)
+
+    def test_progress_penalizes_weakest_requirement(self):
+        # Todo cumplido salvo piernas (0/2): antes ~80%, ahora debe quedar por debajo de "alto potencial" (70%).
+        spec = processor.RANK_BY_ID['diamond_elite']
+        aff = {'vp': 150, 'lp3': 5000, 'ov': 0, 'enrolled': 6, 'frontlineEnrolled': 3, 'legsByRank': {}}
+        r = processor._eval_single_target(aff, spec, processor.RANK_BY_ID['diamond'], 4)
+        self.assertLess(r['progress'], 70.0)
+        full = dict(aff, legsByRank={'builder_elite': 2})
+        self.assertEqual(processor._eval_single_target(full, spec, processor.RANK_BY_ID['diamond'], 4)['progress'], 100.0)
 
     def test_zero_enrollee_affiliate_does_not_skip_associate(self):
         # Afiliado(0) con 0 inscritos NO debe saltar a Constructor(2) solo porque Constructor tiene req_lvl3_glp=0
@@ -713,7 +723,7 @@ class VercelSetupTests(unittest.TestCase):
         try:
             with tempfile.TemporaryDirectory() as tmp:
                 server.UPLOADS_DIR = tmp
-                server._uploads_sig = None
+                server._uploads_sig = {}
                 t_file = os.path.join(tmp, 'archivo_1.xls.gz')
                 d_file = os.path.join(tmp, 'archivo_2.xlsb.gz')
                 with open(t_file, 'wb') as ft:
@@ -840,6 +850,132 @@ class CompactDatasetAndGzTests(unittest.TestCase):
             self.assertEqual(t_affs[0]['id'], '5001')
             self.assertEqual(months[0], '2025-12')
             self.assertIn('5001', d_hist)
+
+
+class MultiCountryTests(unittest.TestCase):
+    """Varios países: cada uno con su dataset, snapshots, departamentos, usuarios y almacenamiento."""
+
+    def setUp(self):
+        import countries
+        self.countries = countries
+        self.tmp = tempfile.mkdtemp()
+        self._env = os.environ.get('FOURLIFE_DATA_DIR')
+        os.environ['FOURLIFE_DATA_DIR'] = self.tmp
+        countries.set_current(None)
+
+    def tearDown(self):
+        self.countries.set_current(None)
+        if self._env is None:
+            os.environ.pop('FOURLIFE_DATA_DIR', None)
+        else:
+            os.environ['FOURLIFE_DATA_DIR'] = self._env
+
+    def test_catalog_and_paths(self):
+        c = self.countries
+        codes = {x['code'] for x in c.list_countries()}
+        self.assertTrue({'CO', 'VE', 'GT', 'HN', 'SV', 'NI', 'CR', 'PA', 'BZ', 'BR'} <= codes)
+        self.assertEqual(c.get('VE')['currency'], 'USD')
+        self.assertEqual(c.get('CO')['currency'], 'COP')
+        self.assertTrue(c.dataset_file('CO').endswith('dataset.json'))          # compatibilidad con lo ya cargado
+        self.assertTrue(c.dataset_file('VE').endswith('dataset_VE.json'))
+        self.assertNotEqual(c.snap_dir('VE'), c.snap_dir('CO'))
+        self.assertEqual(c.resolve('zz'), c.default_code())
+
+    def test_maps_exist_and_match_departments(self):
+        c = self.countries
+        for code in ('VE', 'GT', 'HN', 'SV', 'NI', 'CR', 'PA', 'BZ', 'BR'):
+            g = c.geo(code)
+            self.assertTrue(g and g['depts'] and g['viewBox'], code)
+            for d in g['depts']:
+                self.assertTrue(d['d'].startswith('M') and d['name'] and d['code'], (code, d['code']))
+        self.assertEqual(c.dept_code('Zulia', 'VE'), 'VE-V')
+        self.assertEqual(c.dept_code('ESTADO ZULIA', 'VE'), 'VE-V')
+        self.assertEqual(c.dept_code('Caracas', 'VE'), 'VE-A')
+        self.assertEqual(c.dept_code('San José', 'CR'), 'CR-SJ')
+        self.assertEqual(c.dept_code('Sao Paulo', 'BR'), 'BR-SP')
+        self.assertIsNone(c.dept_code('Narnia', 'VE'))
+
+    def test_create_country_validation(self):
+        c = self.countries
+        with self.assertRaises(ValueError):
+            c.add_country('V', 'Mal')
+        with self.assertRaises(ValueError):
+            c.add_country('VE', 'Repetido')
+        new = c.add_country('EC', 'Ecuador', 'usd')
+        self.assertEqual(new['currency'], 'USD')
+        self.assertTrue(new['custom'])
+        self.assertTrue(c.valid('EC'))
+
+    def test_pipeline_per_country_is_isolated(self):
+        import contextlib, io
+        d = self.tmp
+        target, dp = os.path.join(d, 'Target Report.csv'), os.path.join(d, 'Distributor Performance.csv')
+        write_target(target, [{'id': '1001', 'name': 'Ana', 'rank': 'Builder Elite', 'high': 'Builder Elite', 'vp': 150,
+                               'lp3': 3000, 'ov': 3500, 'front': 3, 'tot': 6}])
+        write_dp(dp, [{'id': '1001', 'name': 'Ana', 'high': 'Builder Elite', 'vp': [150] * 12, 'lp3': [3000] * 12,
+                       'ov': [3500] * 12, 'par': ['Builder Elite'] * 12, 'dept': 'Zulia'}])
+        self.countries.set_current('VE')
+        with contextlib.redirect_stdout(io.StringIO()):
+            payload = processor.run_integration(target, dp)
+        self.assertTrue(os.path.exists(os.path.join(d, 'dataset_VE.json')))
+        self.assertFalse(os.path.exists(os.path.join(d, 'dataset.json')))        # Colombia intacta
+        self.assertTrue(os.path.exists(os.path.join(d, 'snapshots_VE', '2026-11.json')))
+        depts = payload['network']['departmentsAll']
+        self.assertEqual([(x['code'], x['name']) for x in depts], [('VE-V', 'Zulia')])
+        a = payload['affiliates'][0]
+        self.assertFalse(a['builderBonus']['eligible'])                           # el bono en COP solo aplica a Colombia
+
+    def test_users_country_access(self):
+        import auth
+        import mongomock
+        import storage
+        storage.set_database(mongomock.MongoClient()['t'])
+        os.environ['ADMIN_EMAILS'] = 'jefe@gmail.com'
+        os.environ['FOURLIFE_SESSION_SECRET'] = 'x' * 40
+        try:
+            auth.set_user('ana@gmail.com', 'viewer', 'jefe@gmail.com', ['ve', 'PA'])
+            auth.set_user('luis@gmail.com', 'viewer', 'jefe@gmail.com')               # sin lista: todos
+            ana = {'role': auth.role_of('ana@gmail.com'), 'countries': auth.countries_of('ana@gmail.com')}
+            self.assertEqual(ana['countries'], ['PA', 'VE'])
+            self.assertTrue(auth.can_access_country(ana, 've'))
+            self.assertFalse(auth.can_access_country(ana, 'CO'))
+            self.assertEqual(auth.countries_of('luis@gmail.com'), ['*'])
+            self.assertTrue(auth.can_access_country({'role': 'admin'}, 'BR'))
+            s = auth.read_session(auth.make_session('ana@gmail.com'))
+            self.assertEqual(s['countries'], ['PA', 'VE'])
+        finally:
+            os.environ.pop('ADMIN_EMAILS', None)
+            os.environ.pop('FOURLIFE_SESSION_SECRET', None)
+            storage.set_database(None)
+
+    def test_storage_is_separated_by_country(self):
+        import gzip
+        import mongomock
+        import storage
+        storage.set_database(mongomock.MongoClient()['t'])
+        try:
+            storage.dataset_put(b'{"c":"co"}', {'activeMonth': '2026-12'}, country='CO')
+            storage.dataset_put(b'{"c":"ve"}', {'activeMonth': '2026-11'}, country='VE')
+            self.assertEqual(gzip.decompress(storage.dataset_gz('CO')), b'{"c":"co"}')
+            self.assertEqual(gzip.decompress(storage.dataset_gz('VE')), b'{"c":"ve"}')
+            self.assertEqual(storage.dataset_meta('VE')['activeMonth'], '2026-11')
+            self.assertIsNone(storage.dataset_meta('PA'))
+            # reportes subidos
+            storage.upload_start('Target_Report.csv', 'target', 1, 3, country='VE')
+            storage.upload_part('Target_Report.csv', 0, b'abc', country='VE')
+            self.assertEqual(len(storage.uploads_complete('VE')), 1)
+            self.assertEqual(storage.uploads_complete('CO'), [])
+            storage.uploads_clear('CO')                                            # no borra los de VE
+            self.assertEqual(len(storage.uploads_complete('VE')), 1)
+            # snapshots
+            d1, d2, d3 = (os.path.join(self.tmp, n) for n in ('a', 'b', 'c'))
+            os.makedirs(d1)
+            open(os.path.join(d1, '2026-11.json'), 'w').write('{"x":1}')
+            storage.snapshots_up(d1, country='VE')
+            self.assertEqual(storage.snapshots_down(d2, country='VE'), 1)
+            self.assertEqual(storage.snapshots_down(d3, country='CO'), 0)
+        finally:
+            storage.set_database(None)
 
 
 if __name__ == '__main__':

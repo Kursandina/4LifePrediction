@@ -209,3 +209,17 @@ el dataset procesado (comprimido y troceado), los snapshots y los reportes subid
 Los reportes se suben **por partes de 3,5 MB** para esquivar el límite de cuerpo de las funciones serverless; al procesarse se borran de la base.
 En Vercel hay que definir además `FOURLIFE_SESSION_SECRET` (texto largo aleatorio). Los datos temporales van a `/tmp/4life`.
 La página **Accesos** muestra también el registro de auditoría.
+
+---
+
+## 🌎 Varios países
+
+La app maneja un país a la vez, con selector arriba a la derecha. **Cada país tiene sus propios reportes (Target y Distributor Performance), dataset, pronósticos y snapshots**: cargar uno no toca a los demás. Colombia conserva los datos y rutas originales.
+
+* **Países incluidos** (`config/countries.json`): Colombia (COP) y, en USD, Venezuela, Guatemala, Honduras, El Salvador, Nicaragua, Costa Rica, Panamá, Belice y Brasil. Los requisitos de rango son los del plan Colombia.
+* **Crear otro país:** *Accesos → Países → Crear país* (código ISO de 2 letras, nombre y moneda). Sin mapa funciona igual; solo no se dibuja el mapa por departamento.
+* **Importar:** elige el país en el selector y sube/procesa sus dos reportes en *Importar Datos* (API: `?country=XX`). Con login activo, la subida en carpeta local usa `import/<PAÍS>/` para países distintos de Colombia.
+* **Accesos por país:** en *Accesos* cada usuario puede tener "Todos" o una lista de países. Los administradores ven todo.
+* **Mapas:** `data/geo/<país>.json` (generados con `python tools/build_geo.py <carpeta con los *Low.json de @amcharts/amcharts4-geodata>`). Fronteras: amCharts geodata / Natural Earth (licencia en `data/geo/LICENSE-amcharts.md`; se conserva la atribución en el mapa). Para el departamento, el nombre del Target (`BillState`) se compara con el nombre del estado/departamento (o sus alias).
+* El **Builder Bonus** (montos en COP) solo se calcula para Colombia.
+* En MongoDB: Colombia usa las claves de siempre; los demás usan el prefijo `XX:` (`meta`, `snapshots`, `uploads`) y la colección `countries` para los países creados en la app.

@@ -113,6 +113,9 @@ async function auRenderAccess() {
   const me = r.data.me;
   const au = await auJson('/api/admin/audit');
   const events = (au.data && au.data.events) || [];
+  const cr = await auJson('/api/countries');
+  const cl = (cr.data && cr.data.countries) || [];
+  const ctLabel = u => (u.countries || ['*']).includes('*') ? auL('Todos', 'All') : u.countries.map(c => { const k = cl.find(x => x.code === c); return k ? (k.flag || '') + ' ' + k.name : c; }).join(', ') || auL('Ninguno', 'None');
   body.innerHTML = `
     <div class="card" style="margin-bottom:var(--space-lg);">
       <div class="card-header"><div class="card-title">${auL('Agregar o cambiar un usuario', 'Add or change a user')}</div></div>
@@ -124,22 +127,45 @@ async function auRenderAccess() {
         </select>
         <button class="btn btn-primary" onclick="auSaveUser()">${auL('Guardar', 'Save')}</button>
       </div>
+      <div style="margin-top:12px; font-size:0.8rem;">
+        <div style="font-weight:600; margin-bottom:6px;">${auL('Países que puede ver', 'Countries they can see')} <span style="font-weight:400; color:var(--text-muted);">(${auL('los administradores ven todos', 'admins see all')})</span></div>
+        <div style="display:flex; gap:6px 16px; flex-wrap:wrap;">
+          <label><input type="checkbox" id="auAllC" checked onchange="auToggleAllCountries(this.checked)"> <strong>${auL('Todos', 'All')}</strong></label>
+          ${cl.map(c => `<label><input type="checkbox" class="auC" value="${auEsc(c.code)}" disabled> ${auEsc((c.flag || '') + ' ' + c.name)}</label>`).join('')}
+        </div>
+      </div>
       <div id="auMsg" style="margin-top:10px; font-size:0.82rem;"></div>
     </div>
     <div class="card">
       <div class="card-header"><div class="card-title">${auL('Usuarios autorizados', 'Authorised users')} (${users.length})</div></div>
       <table class="table" style="width:100%;">
-        <thead><tr style="text-align:left;"><th>${auL("Correo", "Email")}</th><th>${auL("Rol", "Role")}</th><th>${auL("Agregado por", "Added by")}</th><th></th></tr></thead>
+        <thead><tr style="text-align:left;"><th>${auL("Correo", "Email")}</th><th>${auL("Rol", "Role")}</th><th>${auL("Países", "Countries")}</th><th>${auL("Agregado por", "Added by")}</th><th></th></tr></thead>
         <tbody>${users.map(u => `
           <tr>
             <td>${auEsc(u.email)}${u.email === me ? ` <span class="badge badge-primary">${auL('tú', 'you')}</span>` : ''}</td>
             <td><span class="badge ${u.role === 'admin' ? 'badge-warning' : 'badge-info'}">${u.role === 'admin' ? auL('Administrador', 'Administrator') : auL('Lector', 'Viewer')}</span></td>
+            <td style="font-size:0.8rem;">${u.role === 'admin' ? auL('Todos', 'All') : auEsc(ctLabel(u))}</td>
             <td style="color:var(--text-muted); font-size:0.8rem;">${u.fixed ? auL('Variable ADMIN_EMAILS', 'ADMIN_EMAILS env') : auEsc((u.addedBy || '') + (u.addedAt ? ' · ' + u.addedAt : ''))}</td>
-            <td style="text-align:right;">${u.fixed || u.email === me ? '' : `<button class="btn btn-ghost btn-sm" onclick="auRemoveUser('${auEsc(u.email)}')">🗑️ ${auL('Quitar', 'Remove')}</button>`}</td>
+            <td style="text-align:right; white-space:nowrap;">${u.fixed ? '' : `<button class="btn btn-ghost btn-sm" onclick="auEditUser('${auEsc(u.email)}')">✏️ ${auL('Editar', 'Edit')}</button>`}${u.fixed || u.email === me ? '' : `<button class="btn btn-ghost btn-sm" onclick="auRemoveUser('${auEsc(u.email)}')">🗑️ ${auL('Quitar', 'Remove')}</button>`}</td>
           </tr>`).join('')}
         </tbody>
       </table>
       <p style="font-size:0.74rem; color:var(--text-muted); margin-top:12px;">${auL('Quitar a alguien corta su acceso de inmediato. Cada inicio de sesión, importación y cambio queda en el registro de auditoría.', 'Removing someone cuts access immediately. Logins, imports and changes are audited.')}</p>
+    </div>
+    <div class="card" style="margin-top:var(--space-lg);">
+      <div class="card-header"><div class="card-title">🌎 ${auL('Países', 'Countries')} (${cl.length})</div></div>
+      <table class="table" style="width:100%; font-size:0.85rem;">
+        <thead><tr style="text-align:left;"><th>${auL('País', 'Country')}</th><th>${auL('Código', 'Code')}</th><th>${auL('Moneda', 'Currency')}</th><th>${auL('Mapa', 'Map')}</th></tr></thead>
+        <tbody>${cl.map(c => `<tr><td>${auEsc((c.flag || '') + ' ' + c.name)}</td><td>${auEsc(c.code)}</td><td>${auEsc(c.currency || '')}</td><td>${c.geo ? '✅' : '—'}</td></tr>`).join('')}</tbody>
+      </table>
+      <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-top:14px;">
+        <input id="auCCode" class="form-control" style="max-width:90px;" maxlength="2" placeholder="EC" title="ISO 3166-1 (2 letras)">
+        <input id="auCName" class="form-control" style="max-width:240px;" placeholder="${auL('Nombre del país', 'Country name')}">
+        <input id="auCCur" class="form-control" style="max-width:90px;" maxlength="4" value="USD">
+        <button class="btn btn-primary" onclick="auCreateCountry()">${auL('Crear país', 'Create country')}</button>
+      </div>
+      <p style="font-size:0.74rem; color:var(--text-muted); margin-top:10px;">${auL('Cada país tiene sus propios reportes (Target y Performance), dataset y pronósticos. Los países sin mapa funcionan igual, solo que el mapa por departamento no se dibuja.', 'Each country has its own reports, dataset and forecasts. Countries without a map work the same, only the department map is not drawn.')}</p>
+      <div id="auCMsg" style="margin-top:6px; font-size:0.82rem;"></div>
     </div>
     <div class="card" style="margin-top:var(--space-lg);">
       <div class="card-header"><div class="card-title">${auL('Registro de auditoría (últimos 30)', 'Audit log (last 30)')}</div></div>
@@ -154,7 +180,35 @@ async function auSaveUser() {
   const email = document.getElementById('auEmail').value.trim();
   const role = document.getElementById('auRole').value;
   const msg = document.getElementById('auMsg');
-  const r = await auJson('/api/admin/users', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'set', email, role }) });
+  const all = document.getElementById('auAllC').checked;
+  const countries = all ? ['*'] : [...document.querySelectorAll('.auC:checked')].map(x => x.value);
+  if (!all && !countries.length && role !== 'admin') { msg.style.color = 'var(--danger)'; msg.textContent = auL('Elige al menos un país o marca "Todos".', 'Pick at least one country or "All".'); return; }
+  const r = await auJson('/api/admin/users', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'set', email, role, countries }) });
+  if (r.ok) auRenderAccess(); else { msg.style.color = 'var(--danger)'; msg.textContent = r.data.message || r.data.error; }
+}
+
+function auToggleAllCountries(all) {
+  document.querySelectorAll('.auC').forEach(x => { x.disabled = all; if (all) x.checked = false; });
+}
+
+async function auEditUser(email) {
+  const r = await auJson('/api/admin/users');
+  const u = ((r.data && r.data.users) || []).find(x => x.email === email);
+  if (!u) return;
+  document.getElementById('auEmail').value = u.email;
+  document.getElementById('auRole').value = u.role;
+  const list = u.countries || ['*'];
+  const all = list.includes('*');
+  document.getElementById('auAllC').checked = all;
+  auToggleAllCountries(all);
+  if (!all) document.querySelectorAll('.auC').forEach(x => { x.checked = list.includes(x.value); });
+  document.getElementById('auEmail').scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
+async function auCreateCountry() {
+  const msg = document.getElementById('auCMsg');
+  const body = { code: document.getElementById('auCCode').value, name: document.getElementById('auCName').value, currency: document.getElementById('auCCur').value };
+  const r = await auJson('/api/admin/countries', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   if (r.ok) auRenderAccess(); else { msg.style.color = 'var(--danger)'; msg.textContent = r.data.message || r.data.error; }
 }
 
@@ -198,7 +252,13 @@ async function auRemoveUser(email) {
   });
 
   let _resolveAuthReady;
-  window.AUTH_READY = new Promise(r => { _resolveAuthReady = r; });
+  // AUTH_BASE_READY: la sesión ya se verificó. AUTH_READY además espera a conocer el país activo (js/countries.js),
+  // porque los datos se piden por país.
+  window.AUTH_BASE_READY = new Promise(r => { _resolveAuthReady = r; });
+  window.AUTH_READY = window.AUTH_BASE_READY.then(async ok => {
+    if (ok && window.COUNTRY_READY) { try { await window.COUNTRY_READY; } catch (e) { /* sin país: se usa el predeterminado */ } }
+    return ok;
+  });
 
   (async function boot() {
     try {

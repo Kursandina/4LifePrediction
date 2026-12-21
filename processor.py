@@ -25,9 +25,20 @@ import snapshots
 # Directorios base
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 import storage
+import countries
 DATA_DIR = storage.data_dir()
 os.makedirs(DATA_DIR, exist_ok=True)
-OUTPUT_FILE = os.path.join(DATA_DIR, 'dataset.json')
+OUTPUT_FILE = os.path.join(DATA_DIR, 'dataset.json')   # Colombia; ver _output_file() para el país actual
+
+
+def _output_file():
+    """Dataset del país actual (Colombia conserva OUTPUT_FILE)."""
+    return OUTPUT_FILE if countries.current() == countries.LEGACY else countries.dataset_file()
+
+
+def _country_name():
+    c = countries.get(countries.current())
+    return (c['name'] if c else 'Colombia').upper()
 
 # ═══════════════════════════════════════════════════════════════════════════
 # TABLA OFICIAL DE RANGOS 4LIFE (Plan Tu Proyecto de Vida)
@@ -413,7 +424,12 @@ def _eval_single_target(aff, target_spec, current_rk, base_order):
     if req_legs > 0: factors_list.append(f_legs)
     if req_ov > 0: factors_list.append(f_ov)
 
-    overall_progress = round((sum(factors_list) / len(factors_list)) * 100, 1)
+    # Progreso "justo": el promedio simple inflaba el avance cuando falta un requisito duro (p. ej. piernas
+    # en 0 con todo lo demas cumplido daba ~80%). Se penaliza por el requisito mas debil:
+    # 100% solo si todo cumple; con un requisito en 0 el maximo es la mitad del promedio.
+    _mean = sum(factors_list) / len(factors_list)
+    _weakest = min(factors_list)
+    overall_progress = round(_mean * (0.5 + 0.5 * _weakest) * 100, 1)
     met_count = sum(1 for f in factors_list if f >= 1.0)
     total_reqs = len(factors_list)
 
@@ -856,7 +872,7 @@ def process_target_report(file_path):
             'id': dist_id,
             'name': name,
             'department': str(get_val(r, 'BillState') or '').strip(),
-            'country': str(get_val(r, 'BillCountry') or 'COLOMBIA').strip(),
+            'country': str(get_val(r, 'BillCountry') or _country_name()).strip(),
             'phone': str(get_val(r, 'MobilePhone') or '').strip(),
             'rankId': clean_rank(get_val(r, 'RankDescription')),
             'lastPaidRank': clean_rank(get_val(r, 'LastPARDescription')),
@@ -1130,7 +1146,7 @@ def compute_network_analytics(dp_history, months_list):
         'lostActive': lost_active,
         'retention': retention,
         'rankLatest': rank_latest,
-        'departmentsAll': [{'code': c, 'name': DEPT_DANE[c], 'registered': v['registered'], 'active': v['active'],
+        'departmentsAll': [{'code': c, 'name': dept_name(c), 'registered': v['registered'], 'active': v['active'],
                             'avgVP': round(v['vp'] / v['active']) if v['active'] else 0} for c, v in sorted(dept_all.items())],
         'departmentsUnmappedActive': unmapped,
         'departments': [{'name': k, 'active': v['active'], 'avgVP': round(v['vp'] / v['active']) if v['active'] else 0}
@@ -1168,8 +1184,17 @@ _DEPT_BY_NAME.update({'BOGOTA': '11', 'BOGOTADC': '11', 'SANANDRES': '88', 'ARCH
                       'SANANDRESPROVIDENCIAYSANTACATALINA': '88', 'GUAINIA': '94'})
 
 
+def dept_name(code):
+    if countries.current() == countries.LEGACY:
+        return DEPT_DANE.get(code, code)
+    return countries.dept_name(code)
+
+
 def dept_code(name):
-    """Código DANE de un departamento a partir del nombre completo o la abreviatura del Target. None si no se reconoce."""
+    """Código del departamento/estado a partir del nombre (o abreviatura) del Target. None si no se reconoce.
+    Colombia usa códigos DANE; los demás países, los códigos de su mapa (data/geo)."""
+    if countries.current() != countries.LEGACY:
+        return countries.dept_code(name)
     k = _dept_key(name)
     if not k:
         return None
@@ -1538,7 +1563,7 @@ def run_integration(target_path, dist_perf_path, progress=None):
             'id': aid,
             'name': hist_rec['name'],
             'department': hist_rec['department'],
-            'country': 'COLOMBIA',
+            'country': _country_name(),
             'phone': '',
             'rankId': hist_rec['highestRank'],
             'qualifyingRankId': first_m.get('paidRank') or hist_rec['highestRank'],
@@ -1628,7 +1653,9 @@ def run_integration(target_path, dist_perf_path, progress=None):
         if aff.get('status') in ('inactive', 'not_applicable') or aff.get('rankId') == 'preferred_customer':
             aff['builderBonus'] = {'eligible': False, 'tier': 0, 'bonusCOP': 0}
         else:
-            aff['builderBonus'] = calculate_builder_bonus(aff, sponsor_map)
+            # El Builder Bonus (montos en COP) solo aplica a Colombia
+            aff['builderBonus'] = (calculate_builder_bonus(aff, sponsor_map) if countries.current() == countries.LEGACY
+                                   else {'eligible': False, 'tier': 0, 'bonusCOP': 0})
 
     tier1_count = sum(1 for a in final_affiliates if a.get('builderBonus', {}).get('tier') == 1)
     tier2_count = sum(1 for a in final_affiliates if a.get('builderBonus', {}).get('tier') == 2)
@@ -1701,20 +1728,22 @@ def run_integration(target_path, dist_perf_path, progress=None):
     }
 
     packed = pack_dataset(payload)
-    with open(OUTPUT_FILE, 'w', encoding='utf-8') as f:
+    out_file = _output_file()
+    os.makedirs(os.path.dirname(out_file), exist_ok=True)
+    with open(out_file, 'w', encoding='utf-8') as f:
         json.dump(packed, f, ensure_ascii=False, separators=(',', ':'))
     # Copia gzip: el servidor la entrega comprimida (< 4.5 MB en Vercel)
-    with gzip.open(OUTPUT_FILE + '.gz', 'wb', compresslevel=6) as gz:
-        with open(OUTPUT_FILE, 'rb') as raw:
+    with gzip.open(out_file + '.gz', 'wb', compresslevel=6) as gz:
+        with open(out_file, 'rb') as raw:
             gz.write(raw.read())
 
-    file_size_mb = os.path.getsize(OUTPUT_FILE) / (1024 * 1024)
-    gz_size_mb = os.path.getsize(OUTPUT_FILE + '.gz') / (1024 * 1024)
+    file_size_mb = os.path.getsize(out_file) / (1024 * 1024)
+    gz_size_mb = os.path.getsize(out_file + '.gz') / (1024 * 1024)
     print(f"✨ ¡COMPLETADO en {total_time} segundos!")
     print(f"   📊 Personas totales en red (Target ∪ Performance): {len(final_affiliates)}")
     print(f"   🎯 Potenciales reales de avance a rango superior: {potentials_count}")
     print(f"   🚀 Listos para avanzar: {ready_count} | Cerca: {close_count}")
-    print(f"   📁 Archivo generado: {OUTPUT_FILE} ({file_size_mb:.2f} MB | gzip {gz_size_mb:.2f} MB)")
+    print(f"   📁 Archivo generado: {out_file} ({file_size_mb:.2f} MB | gzip {gz_size_mb:.2f} MB)")
     return payload
 
 
@@ -1893,7 +1922,7 @@ def hydrate_dataset(data):
             'name': r[1],
             'phone': r[2],
             'department': depts[r[3]],
-            'country': countries[r[4]] or 'COLOMBIA',
+            'country': countries[r[4]] or _country_name(),
             'rankId': rk_id,
             'qualifyingRankId': ranks[r[6]] or rk_id,
             'lastPaidRank': ranks[r[7]] or rk_id,

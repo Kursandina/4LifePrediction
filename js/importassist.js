@@ -161,7 +161,7 @@ async function iaUploadOne(file, onProgress, onStage) {
   if (typeof AUTH !== 'undefined' && AUTH.cfg && AUTH.cfg.chunkedUpload) return iaUploadChunked(uploadFile, onProgress);
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', '/api/upload?name=' + encodeURIComponent(uploadFile.name));
+    xhr.open('POST', '/api/upload?name=' + encodeURIComponent(uploadFile.name) + (typeof CT !== 'undefined' && CT.code ? '&country=' + encodeURIComponent(CT.code) : ''));
     xhr.upload.onprogress = e => { if (e.lengthComputable) onProgress(e.loaded / e.total); };
     xhr.onload = () => {
       let d = {};

@@ -15,7 +15,13 @@ import predictor
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 import storage
-SNAP_DIR = os.path.join(storage.data_dir(), 'snapshots')
+SNAP_DIR = os.path.join(storage.data_dir(), 'snapshots')   # Colombia (compatibilidad)
+
+
+def default_snap_dir():
+    """Carpeta de snapshots del país actual."""
+    import countries
+    return SNAP_DIR if countries.current() == countries.LEGACY else countries.snap_dir()
 MAX_HORIZON_MONTHS = 6
 
 
@@ -32,7 +38,7 @@ def peak_order(aff, rank_by_id):
 
 def save_snapshot(month, affiliates, rank_by_id, snap_dir=None):
     """Guarda items {id: [peak, p1, p3, p6, targetOrder]} de afiliados con pronóstico elegible."""
-    snap_dir = snap_dir or SNAP_DIR
+    snap_dir = snap_dir or default_snap_dir()
     os.makedirs(snap_dir, exist_ok=True)
     items = {}
     for a in affiliates:
@@ -50,7 +56,7 @@ def save_snapshot(month, affiliates, rank_by_id, snap_dir=None):
 
 
 def list_snapshots(snap_dir=None):
-    snap_dir = snap_dir or SNAP_DIR
+    snap_dir = snap_dir or default_snap_dir()
     return sorted(glob.glob(os.path.join(snap_dir, '????-??.json')))
 
 

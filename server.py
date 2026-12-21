@@ -29,29 +29,43 @@ DATASET_FILE = os.path.join(DATA_DIR, 'dataset.json')
 import processor
 import mailer
 import auth
+import countries
 import posixpath
 from urllib.parse import unquote
 import threading
 from datetime import datetime
 
-_uploads_sig = None
+_uploads_sig = {}          # por país
+
+
+def _dataset_file(code=None):
+    """Dataset del país actual (Colombia conserva DATASET_FILE)."""
+    code = code or countries.current()
+    return DATASET_FILE if code == countries.LEGACY else countries.dataset_file(code)
+
+
+def _uploads_dir(code=None):
+    code = code or countries.current()
+    d = UPLOADS_DIR if code == countries.LEGACY else countries.uploads_dir(code)
+    os.makedirs(d, exist_ok=True)
+    return d
 
 
 def _sync_uploads_from_storage():
     """Con MongoDB, los reportes subidos viven en la base: se arman en disco temporal si faltan o cambiaron."""
-    global _uploads_sig
     by_kind = {'target': [], 'dp': []}
     if not storage.enabled():
         return by_kind
+    cc, udir = countries.current(), _uploads_dir()
     try:
         completed = storage.uploads_complete()
         sig = tuple(sorted((u['name'], u['size']) for u in completed))
-        missing = any(not os.path.exists(os.path.join(UPLOADS_DIR, u['name'])) for u in completed)
-        if sig != _uploads_sig or missing:
-            storage.uploads_materialize(UPLOADS_DIR)
-            _uploads_sig = sig
+        missing = any(not os.path.exists(os.path.join(udir, u['name'])) for u in completed)
+        if sig != _uploads_sig.get(cc) or missing:
+            storage.uploads_materialize(udir)
+            _uploads_sig[cc] = sig
         for u in completed:
-            p = os.path.join(UPLOADS_DIR, u['name'])
+            p = os.path.join(udir, u['name'])
             if os.path.exists(p) and u.get('kind') in by_kind:
                 by_kind[u['kind']].append(p)
     except Exception as e:
@@ -64,10 +78,11 @@ def find_candidate_files():
     import glob
     storage_by_kind = _sync_uploads_from_storage()
     search_dirs = [
-        os.path.join(BASE_DIR, 'import'),  # Carpeta prioritaria mensual
-        UPLOADS_DIR,
+        countries.import_dir(),  # Carpeta prioritaria mensual (import/ para Colombia, import/<PAÍS>/ para los demás)
+        _uploads_dir(),
     ]
-    if not os.environ.get('VERCEL'):
+    # Descargas/Escritorio solo para el país por defecto: en otros países no se sabría de cuál son los reportes
+    if not os.environ.get('VERCEL') and countries.current() == countries.LEGACY:
         search_dirs.extend([
             os.path.expanduser(r'~\Downloads'),
             os.path.expanduser(r'~\Desktop'),
@@ -113,11 +128,9 @@ def find_candidate_files():
         'allFoundDPs': dp_candidates[:3]
     }
 
-_cached_mtime = 0
-_cached_dataset_info = None
+_cached_info = {}          # ruta del dataset -> (mtime, info)
 
 def get_cached_dataset_info():
-    global _cached_mtime, _cached_dataset_info
     if storage.enabled():
         try:
             m = storage.dataset_meta()
@@ -128,30 +141,33 @@ def get_cached_dataset_info():
         return {'exists': True, 'generatedAt': m.get('generatedAt'), 'activeMonth': m.get('activeMonth'),
                 'executionTimeSeconds': m.get('executionTimeSeconds'), 'stats': m.get('stats'),
                 'fileSizeBytes': m.get('jsonBytes')}
-    if not os.path.exists(DATASET_FILE):
+    ds_file = _dataset_file()
+    if not os.path.exists(ds_file):
         return {'exists': False}
     try:
-        mtime = os.path.getmtime(DATASET_FILE)
-        if _cached_dataset_info is not None and mtime == _cached_mtime:
-            return _cached_dataset_info
-        with open(DATASET_FILE, 'r', encoding='utf-8') as f:
+        mtime = os.path.getmtime(ds_file)
+        hit = _cached_info.get(ds_file)
+        if hit and hit[0] == mtime:
+            return hit[1]
+        with open(ds_file, 'r', encoding='utf-8') as f:
             meta = json.load(f)
-            _cached_dataset_info = {
+            info = {
                 'exists': True,
                 'generatedAt': meta.get('generatedAt'),
                 'activeMonth': meta.get('activeMonth'),
                 'executionTimeSeconds': meta.get('executionTimeSeconds'),
                 'stats': meta.get('stats'),
-                'fileSizeBytes': os.path.getsize(DATASET_FILE)
+                'fileSizeBytes': os.path.getsize(ds_file)
             }
-            _cached_mtime = mtime
-            return _cached_dataset_info
+            _cached_info[ds_file] = (mtime, info)
+            return info
     except Exception as e:
         return {'exists': True, 'error': str(e)}
 
 def describe_candidates(c):
     """Nombre, fecha y tamaño de los reportes detectados + si son más nuevos que el dataset actual."""
-    ds_m = os.path.getmtime(DATASET_FILE) if os.path.exists(DATASET_FILE) else 0
+    ds_file = _dataset_file()
+    ds_m = os.path.getmtime(ds_file) if os.path.exists(ds_file) else 0
     if storage.enabled():
         try:
             ga = (storage.dataset_meta() or {}).get('generatedAt')
@@ -173,7 +189,7 @@ def describe_candidates(c):
 ALLOWED_UPLOAD_EXT = ('.csv', '.txt', '.xls', '.xlsx', '.xlsb',
                       '.csv.gz', '.txt.gz', '.xls.gz', '.xlsx.gz', '.xlsb.gz')
 MAX_UPLOAD_BYTES = 400 * 1024 * 1024
-_PROC = {'running': False, 'stage': '', 'pct': 0, 'result': None, 'error': None, 'startedAt': None, 'warning': None}
+_PROC = {'country': None, 'running': False, 'stage': '', 'pct': 0, 'result': None, 'error': None, 'startedAt': None, 'warning': None}
 _PROC_LOCK = threading.Lock()
 
 
@@ -210,32 +226,32 @@ def _before_process():
     """Con MongoDB: baja los snapshots previos (para medir precisión real) antes de procesar."""
     if storage.enabled():
         import snapshots
-        storage.snapshots_down(snapshots.SNAP_DIR)
+        storage.snapshots_down(snapshots.default_snap_dir())
 
 
 def _after_process(result):
     """Con MongoDB: guarda el dataset nuevo, los snapshots y borra los reportes subidos (ya no hacen falta)."""
-    global _uploads_sig
     if not storage.enabled():
         return
     import snapshots
-    with open(DATASET_FILE, 'rb') as f:
+    with open(_dataset_file(), 'rb') as f:
         raw = f.read()
     storage.dataset_put(raw, {'generatedAt': result.get('generatedAt'), 'activeMonth': result.get('activeMonth'),
-                              'executionTimeSeconds': result.get('executionTimeSeconds'), 'stats': result.get('stats')})
-    storage.snapshots_up(snapshots.SNAP_DIR)
+                              'executionTimeSeconds': result.get('executionTimeSeconds'), 'stats': result.get('stats'),
+                              'country': countries.current()})
+    storage.snapshots_up(snapshots.default_snap_dir())
     storage.uploads_clear()
-    _uploads_sig = None
-    for fn in os.listdir(UPLOADS_DIR):
+    _uploads_sig.pop(countries.current(), None)
+    udir = _uploads_dir()
+    for fn in os.listdir(udir):
         try:
-            os.remove(os.path.join(UPLOADS_DIR, fn))
+            os.remove(os.path.join(udir, fn))
         except OSError:
             pass
 
 
 def _execute_process(target_f, dp_f, force=False, progress=None):
     """Ejecuta la integración completa (compartido entre modo síncrono/Vercel y hilo en segundo plano)."""
-    global _cached_dataset_info
     t0 = time.time()
     _before_process()
     prev = get_cached_dataset_info()
@@ -245,7 +261,7 @@ def _execute_process(target_f, dp_f, force=False, progress=None):
         raise ValueError(f'El Target Report es de {new_month} y el dataset actual es de {old_month}. '
                          f'Parece un archivo viejo; si es intencional, procésalo con "forzar".')
     result = processor.run_integration(target_f, dp_f, progress=progress)
-    _cached_dataset_info = None
+    _cached_info.clear()
     _after_process(result)
     dp_last = (result.get('monthsTracked') or [None])[0]
     warning = None
@@ -258,13 +274,15 @@ def _execute_process(target_f, dp_f, force=False, progress=None):
     return result, round(time.time() - t0, 2), warning
 
 
-def _run_process_thread(target_f, dp_f, force):
+def _run_process_thread(target_f, dp_f, force, country=None):
+    countries.set_current(country)
+
     def prog(stage, pct):
         _PROC['stage'], _PROC['pct'] = stage, pct
 
     try:
         result, total_t, warning = _execute_process(target_f, dp_f, force=force, progress=prog)
-        _PROC.update({'result': {'activeMonth': result.get('activeMonth'), 'stats': result.get('stats'),
+        _PROC.update({'country': countries.current(), 'result': {'activeMonth': result.get('activeMonth'), 'stats': result.get('stats'),
                                  'seconds': round(total_t, 1), 'targetFile': os.path.basename(target_f),
                                  'dpFile': os.path.basename(dp_f)},
                       'warning': warning, 'error': None, 'pct': 100, 'stage': 'Listo'})
@@ -283,6 +301,8 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
     PUBLIC_PREFIXES = ('/css/', '/js/', '/img/', '/data/geo/', '/templates/')
     AUTH_FILES = ('/data/dataset.json', '/data/dataset.json.gz', '/api/dataset')
     AUTH_OPEN_API = ('/api/auth/config', '/api/auth/google', '/api/auth/logout', '/api/auth/me')
+    # Rutas que no dependen de un país concreto
+    COUNTRY_FREE = ('/api/auth/', '/api/admin/', '/api/countries')
     ADMIN_API_PREFIXES = ('/api/upload', '/api/process', '/api/admin', '/api/email', '/api/contacts')
 
     CSP = ("default-src 'self'; "
@@ -361,6 +381,7 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
     def _gate(self, parsed, method):
         """True si la petición puede continuar; si no, ya respondió."""
         path = parsed.path
+        countries.set_current(None)          # el hilo puede reutilizarse: parte siempre del país por defecto
         if method == 'POST' and not self._same_origin():
             self.send_json({'error': 'forbidden', 'message': 'Origen no permitido.'}, status=403)
             return False
@@ -374,15 +395,46 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
             if path.startswith(self.ADMIN_API_PREFIXES) and not self._admin_ok():
                 self.send_json({'error': 'forbidden', 'message': 'Solo administradores.'}, status=403)
                 return False
-            return True
+            return self._select_country(parsed, user) is not None
         policy = self._static_policy(path)
         if policy == 'deny':
             self.send_json({'error': 'not_found'}, status=404)
             return False
-        if policy == 'auth' and not self._user():
-            self.send_json({'error': 'auth_required', 'message': 'Inicia sesión.'}, status=401)
-            return False
+        if policy == 'auth':
+            user = self._user()
+            if not user:
+                self.send_json({'error': 'auth_required', 'message': 'Inicia sesión.'}, status=401)
+                return False
+            return self._select_country(parsed, user) is not None
         return True
+
+    def _select_country(self, parsed, user):
+        """Fija el país de la petición (?country=XX) comprobando que el usuario pueda verlo.
+        Sin parámetro: el primer país permitido (Colombia si lo tiene). Responde el error y devuelve None si no procede."""
+        path = parsed.path
+        if path.startswith(self.COUNTRY_FREE):
+            countries.set_current(None)
+            return countries.current()
+        asked = ((parse_qs(parsed.query).get('country') or [''])[0] or '').strip().upper()
+        if asked:
+            if not countries.valid(asked):
+                self.send_json({'error': 'unknown_country', 'message': f'País desconocido: {asked[:8]}.'}, status=400)
+                return None
+            code = asked
+        else:
+            code = self._default_country(user)
+        if not auth.can_access_country(user, code):
+            self.send_json({'error': 'forbidden', 'message': 'No tienes acceso a este país.'}, status=403)
+            return None
+        countries.set_current(code)
+        return code
+
+    def _default_country(self, user):
+        base = countries.default_code()
+        if auth.can_access_country(user, base):
+            return base
+        allowed = [c['code'] for c in countries.list_countries() if auth.can_access_country(user, c['code'])]
+        return allowed[0] if allowed else base
 
     def _client_ip(self):
         fwd = (self.headers.get('X-Forwarded-For') or '').split(',')[0].strip()
@@ -390,7 +442,7 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
 
     def _handle_auth_api(self, method, parsed):
         path = parsed.path
-        if not path.startswith('/api/auth/') and not path.startswith('/api/admin/'):
+        if not path.startswith('/api/auth/') and not path.startswith('/api/admin/') and path != '/api/countries':
             return False
         try:
             if path == '/api/auth/config' and method == 'GET':
@@ -400,7 +452,8 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
                     u = self._user()
                 except Exception as e:
                     cfg_err = str(e)
-                user_info = {'email': u['email'], 'name': u['name'], 'role': u['role'], 'open': bool(u.get('open'))} if u else None
+                user_info = ({'email': u['email'], 'name': u['name'], 'role': u['role'], 'open': bool(u.get('open')),
+                              'countries': u.get('countries') or ['*']} if u else None)
                 return self.send_json({'enabled': auth.auth_enabled(), 'clientId': auth.client_id() or None,
                                        'chunkedUpload': storage.enabled(),
                                        'serverless': bool(os.environ.get('VERCEL')),
@@ -410,7 +463,8 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
                 u = self._user()
                 if not u:
                     return self.send_json({'error': 'auth_required'}, status=401) or True
-                return self.send_json({'email': u['email'], 'name': u['name'], 'role': u['role'], 'open': bool(u.get('open'))}) or True
+                return self.send_json({'email': u['email'], 'name': u['name'], 'role': u['role'], 'open': bool(u.get('open')),
+                                       'countries': u.get('countries') or ['*']}) or True
             if path == '/api/auth/google' and method == 'POST':
                 if not auth.LOGIN_LIMITER.allow(self._client_ip()):
                     return self.send_json({'error': 'rate_limited', 'message': 'Demasiados intentos. Espera un minuto.'}, status=429) or True
@@ -447,6 +501,19 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(body_out)
                 return True
+            if path == '/api/countries' and method == 'GET':
+                u = self._user()
+                allowed = [c for c in countries.list_countries() if auth.can_access_country(u, c['code'])]
+                dflt = self._default_country(u)
+                return self.send_json({'default': dflt, 'canCreate': bool(u and u.get('role') == 'admin'),
+                                       'countries': [{k: c.get(k) for k in ('code', 'name', 'flag', 'currency', 'geo', 'custom')}
+                                                     for c in allowed]}) or True
+            if path == '/api/admin/countries' and method == 'POST':
+                u = self._user()
+                body = json.loads(self._read_body(20_000) or '{}')
+                c = countries.add_country(body.get('code'), body.get('name'), body.get('currency') or 'USD', body.get('flag') or '🏳️')
+                auth.audit('country_created', by=u['email'], country=c['code'], name=c['name'])
+                return self.send_json({'success': True, 'country': c}) or True
             if path == '/api/admin/audit' and method == 'GET':
                 return self.send_json({'events': auth.read_audit(100)}) or True
             if path == '/api/admin/users':
@@ -460,8 +527,19 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
                         auth.remove_user(body.get('email'), u['email'])
                         auth.audit('user_removed', by=u['email'], email=str(body.get('email')).lower())
                     else:
-                        auth.set_user(body.get('email'), body.get('role', 'viewer'), u['email'])
-                        auth.audit('user_set', by=u['email'], email=str(body.get('email')).lower(), role=body.get('role', 'viewer'))
+                        email_ = str(body.get('email') or '').strip().lower()
+                        if 'countries' in body:
+                            allowed = body.get('countries')
+                            if isinstance(allowed, list):
+                                bad = [x for x in allowed if str(x) != '*' and not countries.valid(str(x))]
+                                if bad:
+                                    raise ValueError('País desconocido: ' + ', '.join(str(b)[:8] for b in bad))
+                        else:   # al cambiar solo el rol se conservan sus países
+                            prev = next((x for x in auth.list_users() if x['email'] == email_), None)
+                            allowed = prev.get('countries') if prev else None
+                        auth.set_user(body.get('email'), body.get('role', 'viewer'), u['email'], allowed)
+                        auth.audit('user_set', by=u['email'], email=email_, role=body.get('role', 'viewer'),
+                                   countries=allowed if allowed is not None else ['*'])
                     return self.send_json({'success': True, 'users': auth.list_users()}) or True
         except ValueError as e:
             return self.send_json({'success': False, 'error': str(e), 'message': str(e)}, status=400) or True
@@ -635,6 +713,7 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
                 'serverStatus': 'running',
                 'port': 8765,
                 'serverless': bool(os.environ.get('VERCEL')),
+                'country': countries.current(),
                 'storageEnabled': storage.enabled(),
                 'dataset': dataset_info,
                 'detectedFiles': candidates,
@@ -667,26 +746,27 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
             self.wfile.write(body)
             return
 
-        # Servir dataset optimizado
-        if parsed.path == '/api/dataset':
-            if os.path.exists(DATASET_FILE):
-                self.path = '/data/dataset.json'
-            else:
+        # Servir el dataset del país (en disco)
+        if parsed.path in ('/api/dataset', '/data/dataset.json'):
+            ds_file = _dataset_file()
+            if not os.path.exists(ds_file):
                 return self.send_json({'error': 'dataset_not_found', 'message': 'Dataset aún no procesado.'}, status=404)
-
-        # Dataset comprimido si el navegador lo acepta y el .gz está al día
-        if parsed.path == '/data/dataset.json' and 'gzip' in (self.headers.get('Accept-Encoding') or ''):
-            gz = DATASET_FILE + '.gz'
-            if os.path.exists(gz) and os.path.getmtime(gz) >= os.path.getmtime(DATASET_FILE) - 5:
-                with open(gz, 'rb') as f:
-                    body = f.read()
-                self.send_response(200)
-                self.send_header('Content-Type', 'application/json; charset=utf-8')
-                self.send_header('Content-Encoding', 'gzip')
-                self.send_header('Content-Length', str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-                return
+            gz = ds_file + '.gz'
+            if 'gzip' in (self.headers.get('Accept-Encoding') or '') and os.path.exists(gz) \
+                    and os.path.getmtime(gz) >= os.path.getmtime(ds_file) - 5:
+                path_, enc = gz, 'gzip'
+            else:
+                path_, enc = ds_file, None
+            with open(path_, 'rb') as f:
+                body = f.read()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json; charset=utf-8')
+            if enc:
+                self.send_header('Content-Encoding', enc)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
 
         # Archivos estáticos normales
         return super().do_GET()
@@ -701,9 +781,9 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
             return
         _u = self._user() or {}
         if parsed.path == '/api/upload':
-            auth.audit('upload', by=_u.get('email'), name=(parse_qs(parsed.query).get('name') or [''])[0][:120])
+            auth.audit('upload', by=_u.get('email'), country=countries.current(), name=(parse_qs(parsed.query).get('name') or [''])[0][:120])
         if parsed.path == '/api/process':
-            auth.audit('process', by=_u.get('email'))
+            auth.audit('process', by=_u.get('email'), country=countries.current())
 
         if parsed.path == '/api/upload' and storage.enabled():
             return self._handle_chunk_upload(parsed)
@@ -717,8 +797,8 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
             n = int(self.headers.get('Content-Length') or 0)
             if n <= 0 or n > MAX_UPLOAD_BYTES:
                 return self.send_json({'error': 'bad_size', 'message': 'Archivo vacío o demasiado grande (máx. 400 MB).'}, status=400)
-            os.makedirs(UPLOADS_DIR, exist_ok=True)
-            tmp = os.path.join(UPLOADS_DIR, '.incoming_' + name)
+            udir = _uploads_dir()
+            tmp = os.path.join(udir, '.incoming_' + name)
             head, left = b'', n
             with open(tmp, 'wb') as f:
                 while left > 0:
@@ -737,7 +817,7 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
                 os.remove(tmp)
                 return self.send_json({'error': 'unknown_report', 'message':
                                        f'No reconozco "{name}" como Target Report ni Distributor Performance.'}, status=400)
-            os.replace(tmp, os.path.join(UPLOADS_DIR, name))
+            os.replace(tmp, os.path.join(udir, name))
             return self.send_json({'saved': name, 'kind': kind, 'sizeMB': round(n / 1e6, 1)})
 
         if parsed.path == '/api/process' and (parse_qs(parsed.query).get('async') or ['0'])[0] == '1':
@@ -748,11 +828,12 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
                                        'detected': candidates}, status=400)
             with _PROC_LOCK:
                 if _PROC['running']:
-                    return self.send_json({'started': False, 'running': True, 'message': 'Ya hay un procesamiento en curso.'}, status=409)
-                _PROC.update({'running': True, 'stage': 'Iniciando', 'pct': 1, 'result': None, 'error': None,
+                    return self.send_json({'started': False, 'running': True, 'message': 'Ya hay un procesamiento en curso' +
+                                           (f" ({_PROC.get('country')})" if _PROC.get('country') else '') + '.'}, status=409)
+                _PROC.update({'country': countries.current(), 'running': True, 'stage': 'Iniciando', 'pct': 1, 'result': None, 'error': None,
                               'warning': None, 'startedAt': time.time()})
             force = (parse_qs(parsed.query).get('force') or ['0'])[0] == '1'
-            threading.Thread(target=_run_process_thread, args=(target_f, dp_f, force), daemon=True).start()
+            threading.Thread(target=_run_process_thread, args=(target_f, dp_f, force, countries.current()), daemon=True).start()
             return self.send_json({'started': True}, status=202)
 
         # Endpoint para procesar los archivos detectados (modo síncrono: usado también en Vercel serverless)
@@ -828,7 +909,7 @@ def run_scheduled_job(cfg=None):
         c = find_candidate_files()
         if c['targetReport'] and c['distributorPerformance']:
             newest = max(os.path.getmtime(c['targetReport']), os.path.getmtime(c['distributorPerformance']))
-            if not os.path.exists(DATASET_FILE) or newest > os.path.getmtime(DATASET_FILE):
+            if not os.path.exists(_dataset_file()) or newest > os.path.getmtime(_dataset_file()):
                 print('[scheduler] reportes nuevos detectados: procesando...')
                 processor.run_integration(c['targetReport'], c['distributorPerformance'])
     live = bool(cfg.get('liveSendEnabled'))

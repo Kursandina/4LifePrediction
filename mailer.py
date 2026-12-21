@@ -32,7 +32,12 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 import storage
 DATA_DIR = storage.data_dir()
 CONFIG_DIR = os.path.join(BASE_DIR, 'config')
-DATASET_FILE = os.path.join(DATA_DIR, 'dataset.json')
+DATASET_FILE = os.path.join(DATA_DIR, 'dataset.json')   # Colombia; ver _dataset_path() para el país actual
+
+
+def _dataset_path():
+    import countries
+    return DATASET_FILE if countries.current() == countries.LEGACY else countries.dataset_file()
 CONTACTS_FILE = os.path.join(DATA_DIR, 'contacts.csv')
 LOG_FILE = os.path.join(DATA_DIR, 'email_log.jsonl')
 CONFIG_FILE = os.path.join(CONFIG_DIR, 'email_config.json')
@@ -206,12 +211,13 @@ _dataset_cache = {'mtime': 0, 'data': None}
 
 
 def load_dataset():
-    if not os.path.exists(DATASET_FILE):
+    path = _dataset_path()
+    if not os.path.exists(path):
         raise FileNotFoundError('Aún no hay dataset: procesa los reportes primero.')
-    mt = os.path.getmtime(DATASET_FILE)
+    mt = (path, os.path.getmtime(path))
     if _dataset_cache['data'] is None or _dataset_cache['mtime'] != mt:
         import processor
-        with open(DATASET_FILE, 'r', encoding='utf-8') as f:
+        with open(path, 'r', encoding='utf-8') as f:
             _dataset_cache['data'] = processor.hydrate_dataset(json.load(f))
         _dataset_cache['mtime'] = mt
     return _dataset_cache['data']

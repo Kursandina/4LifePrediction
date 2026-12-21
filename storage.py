@@ -37,7 +37,18 @@ def data_dir():
 _client = None
 _db = None
 _lock = threading.Lock()
-_cache = {'version': None, 'gz': None}
+_cache = {}          # {clave de país: {'version', 'gz'}}
+
+
+def _cc(country=None):
+    """Clave de país para MongoDB: '' = Colombia (claves originales, compatibles), 'XX' = otro país."""
+    import countries
+    return countries.key(country)
+
+
+def _k(country, base):
+    cc = _cc(country)
+    return f'{cc}:{base}' if cc else base
 
 
 def enabled():
@@ -48,7 +59,7 @@ def set_database(db):
     """Para pruebas: inyecta una base (p. ej. mongomock) y limpia la caché."""
     global _db
     _db = db
-    _cache.update({'version': None, 'gz': None})
+    _cache.clear()
 
 
 def db():
@@ -91,6 +102,17 @@ def users_save(users):
     col.delete_many({'_id': {'$nin': list(keep)}})
 
 
+# ───────────── Países creados desde la app ─────────────
+def countries_load():
+    return [{k: v for k, v in d.items() if k != '_id'} | {'code': d['_id']} for d in db().countries.find()]
+
+
+def countries_save(items):
+    col = db().countries
+    for c in items:
+        col.replace_one({'_id': c['code']}, {k: v for k, v in c.items() if k != 'code'}, upsert=True)
+
+
 # ───────────── Auditoría ─────────────
 def audit_add(rec):
     db().audit.insert_one(dict(rec))
@@ -126,95 +148,122 @@ def _blob_delete(blob_id):
 
 
 # ───────────── Dataset procesado ─────────────
-def dataset_put(json_bytes, meta):
-    """Guarda el dataset (comprimido) y sus metadatos como versión vigente; borra la anterior."""
+def dataset_put(json_bytes, meta, country=None):
+    """Guarda el dataset (comprimido) de un país y sus metadatos como versión vigente; borra la anterior."""
     gz = gzip.compress(json_bytes, compresslevel=6)
     version = str(int(time.time() * 1000))
-    chunks = _blob_put(f'dataset:{version}', gz)
-    old = db().meta.find_one({'_id': 'dataset'})
-    db().meta.replace_one({'_id': 'dataset'}, {**meta, 'version': version, 'chunks': chunks, 'gzBytes': len(gz),
-                                              'jsonBytes': len(json_bytes)}, upsert=True)
+    chunks = _blob_put(_k(country, f'dataset:{version}'), gz)
+    mid = _k(country, 'dataset')
+    old = db().meta.find_one({'_id': mid})
+    db().meta.replace_one({'_id': mid}, {**meta, 'version': version, 'chunks': chunks, 'gzBytes': len(gz),
+                                         'jsonBytes': len(json_bytes)}, upsert=True)
     if old and old.get('version'):
-        _blob_delete(f'dataset:{old["version"]}')
-    _cache.update({'version': None, 'gz': None})
+        _blob_delete(_k(country, f'dataset:{old["version"]}'))
+    _cache.pop(_cc(country), None)
     return version
 
 
-def dataset_meta():
-    d = db().meta.find_one({'_id': 'dataset'})
+def dataset_meta(country=None):
+    d = db().meta.find_one({'_id': _k(country, 'dataset')})
     return {k: v for k, v in d.items() if k != '_id'} if d else None
 
 
-def dataset_gz():
-    """Bytes gzip del dataset vigente (con caché en memoria por versión) o None."""
-    m = dataset_meta()
+def dataset_gz(country=None):
+    """Bytes gzip del dataset vigente del país (con caché en memoria por versión) o None."""
+    m = dataset_meta(country)
     if not m:
         return None
-    if _cache['version'] == m['version'] and _cache['gz']:
-        return _cache['gz']
-    gz = _blob_get(f'dataset:{m["version"]}', m['chunks'])
-    _cache.update({'version': m['version'], 'gz': gz})
+    c = _cache.get(_cc(country))
+    if c and c['version'] == m['version'] and c['gz']:
+        return c['gz']
+    gz = _blob_get(_k(country, f'dataset:{m["version"]}'), m['chunks'])
+    _cache[_cc(country)] = {'version': m['version'], 'gz': gz}
     return gz
 
 
 # ───────────── Snapshots mensuales ─────────────
-def snapshots_down(directory):
-    """Copia los snapshots guardados a una carpeta local para que snapshots.py los lea."""
+def snapshots_down(directory, country=None):
+    """Copia los snapshots guardados del país a una carpeta local para que snapshots.py los lea."""
     os.makedirs(directory, exist_ok=True)
+    cc = _cc(country)
     n = 0
     for d in db().snapshots.find():
-        with open(os.path.join(directory, f'{d["_id"]}.json'), 'w', encoding='utf-8') as f:
+        sid = str(d['_id'])
+        if cc:
+            if not sid.startswith(cc + ':'):
+                continue
+            sid = sid[len(cc) + 1:]
+        elif ':' in sid:
+            continue
+        with open(os.path.join(directory, f'{sid}.json'), 'w', encoding='utf-8') as f:
             f.write(d['data'])
         n += 1
     return n
 
 
-def snapshots_up(directory):
+def snapshots_up(directory, country=None):
     n = 0
     for fn in os.listdir(directory) if os.path.isdir(directory) else []:
         if fn.endswith('.json'):
             with open(os.path.join(directory, fn), 'r', encoding='utf-8') as f:
-                db().snapshots.replace_one({'_id': fn[:-5]}, {'data': f.read()}, upsert=True)
+                db().snapshots.replace_one({'_id': _k(country, fn[:-5])}, {'data': f.read()}, upsert=True)
             n += 1
     return n
 
 
 # ───────────── Reportes subidos por partes ─────────────
-def upload_start(name, kind, total, size):
+# Los reportes de cada país se guardan con id "XX:nombre" (Colombia conserva el id original = el nombre).
+def _uid(name, country):
+    return _k(country, name)
+
+
+def upload_start(name, kind, total, size, country=None):
     """Reinicia la subida de un archivo (descarta partes anteriores con el mismo nombre)."""
-    db().uploads.delete_many({'_id': name})
-    _blob_delete(f'upload:{name}')
-    db().uploads.insert_one({'_id': name, 'kind': kind, 'total': int(total), 'size': int(size), 'got': 0, 't': time.time()})
+    uid = _uid(name, country)
+    db().uploads.delete_many({'_id': uid})
+    _blob_delete(f'upload:{uid}')
+    db().uploads.insert_one({'_id': uid, 'name': name, 'country': _cc(country), 'kind': kind, 'total': int(total),
+                             'size': int(size), 'got': 0, 't': time.time()})
 
 
-def upload_part(name, idx, data):
-    meta = db().uploads.find_one({'_id': name})
+def upload_part(name, idx, data, country=None):
+    uid = _uid(name, country)
+    meta = db().uploads.find_one({'_id': uid})
     if not meta:
         raise ValueError('Subida no iniciada.')
     if not 0 <= idx < meta['total']:
         raise ValueError('Parte fuera de rango.')
-    db().blobs.replace_one({'_id': f'upload:{name}:{idx}'}, {'blob': f'upload:{name}', 'i': idx, 'data': data}, upsert=True)
-    got = db().blobs.count_documents({'blob': f'upload:{name}'})
-    db().uploads.update_one({'_id': name}, {'$set': {'got': got}})
+    db().blobs.replace_one({'_id': f'upload:{uid}:{idx}'}, {'blob': f'upload:{uid}', 'i': idx, 'data': data}, upsert=True)
+    got = db().blobs.count_documents({'blob': f'upload:{uid}'})
+    db().uploads.update_one({'_id': uid}, {'$set': {'got': got}})
     return {'got': got, 'total': meta['total'], 'complete': got >= meta['total'], 'kind': meta.get('kind')}
 
 
-def uploads_complete():
-    """[{name, kind, size}] de los archivos con todas sus partes."""
-    return [{'name': d['_id'], 'kind': d.get('kind'), 'size': d.get('size', 0)}
-            for d in db().uploads.find() if d.get('got', 0) >= d.get('total', 1)]
+def _uploads_of(country):
+    cc = _cc(country)
+    for d in db().uploads.find():
+        # compatibilidad: registros antiguos sin campo 'country' son de Colombia
+        if d.get('country', '') == cc:
+            yield d
 
 
-def uploads_materialize(directory):
-    """Arma en disco (carpeta temporal) los reportes completos. Devuelve {name: ruta}."""
+def uploads_complete(country=None):
+    """[{name, kind, size}] de los archivos del país con todas sus partes."""
+    return [{'name': d.get('name') or d['_id'], 'kind': d.get('kind'), 'size': d.get('size', 0)}
+            for d in _uploads_of(country) if d.get('got', 0) >= d.get('total', 1)]
+
+
+def uploads_materialize(directory, country=None):
+    """Arma en disco (carpeta temporal) los reportes completos del país. Devuelve {name: ruta}."""
     os.makedirs(directory, exist_ok=True)
     out = {}
-    for u in uploads_complete():
-        meta = db().uploads.find_one({'_id': u['name']})
+    for u in uploads_complete(country):
+        uid = _uid(u['name'], country)
+        meta = db().uploads.find_one({'_id': uid})
         path = os.path.join(directory, u['name'])
         with open(path, 'wb') as f:
             for i in range(meta['total']):
-                d = db().blobs.find_one({'_id': f'upload:{u["name"]}:{i}'})
+                d = db().blobs.find_one({'_id': f'upload:{uid}:{i}'})
                 if d is None:
                     raise IOError(f'Falta la parte {i} de {u["name"]}')
                 f.write(bytes(d['data']))
@@ -222,7 +271,7 @@ def uploads_materialize(directory):
     return out
 
 
-def uploads_clear():
-    for d in list(db().uploads.find()):
+def uploads_clear(country=None):
+    for d in list(_uploads_of(country)):
         _blob_delete(f'upload:{d["_id"]}')
-    db().uploads.delete_many({})
+        db().uploads.delete_many({'_id': d['_id']})
