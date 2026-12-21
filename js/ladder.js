@@ -54,6 +54,12 @@
   const pcol = v => (v >= 60 ? '#16a34a' : v >= 30 ? '#d97706' : '#dc2626');
   const fmt = n => Math.round(Number(n) || 0).toLocaleString('es-CO');
 
+  window.ladToggle = function (el, key) {
+    AppState.ladOpen = AppState.ladOpen || {};
+    AppState.ladOpen[key] = !AppState.ladOpen[key];
+    el.classList.toggle('open', !!AppState.ladOpen[key]);
+  };
+
   window.renderRankLadder = function (aff, selectedRankId) {
     const steps = window.ladderSteps(aff);
     if (steps.length < 2) return '';
@@ -74,13 +80,16 @@
           <div class="lad-rbar"><i style="width:${pct}%"></i></div>
           <div class="lad-rq-note">${f.met ? (es ? 'Cumplido' : 'Met') : `${pct}% · ${es ? 'te faltan' : 'missing'} <b>${fmt(gap)}</b>`}</div></li>`;
       }).join('');
-      return `<div class="lad-step${sel ? ' sel' : ''}${done ? ' done' : ''}">
-        <div class="lad-head"><span class="lad-pos">${s.ahead >= 2 ? '+' + s.ahead + ' ' + (es ? 'rangos' : 'ranks') : (es ? 'Siguiente rango' : 'Next rank')}</span>
-          <span class="lad-name">${s.rank.icon} ${getRankName(s.rankId)}</span></div>
-        <div class="lad-status ${done ? 'ok' : ''}">${done ? '✅ ' + (es ? 'Cumples todos los requisitos' : 'All requirements met')
-          : `${s.met} ${es ? 'de' : 'of'} ${s.total} ${es ? 'requisitos cumplidos' : 'requirements met'}`}</div>
+      const open = !!(AppState.ladOpen && AppState.ladOpen[aff.id + ':' + s.rankId]);
+      return `<div class="lad-step${sel ? ' sel' : ''}${done ? ' done' : ''}${open ? ' open' : ''}">
+        <div class="lad-sum" onclick="ladToggle(this.parentElement,'${aff.id}:${s.rankId}')" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();ladToggle(this.parentElement,'${aff.id}:${s.rankId}')}">
+          <div class="lad-head"><span class="lad-pos">${s.ahead >= 2 ? '+' + s.ahead : '+1'}</span>
+            <span class="lad-name">${s.rank.icon} ${getRankName(s.rankId)}</span><span class="lad-chev">▾</span></div>
+          <div class="lad-line"><b>${s.progress}%</b><span>${done ? '✅ ' + (es ? 'todo' : 'all met') : s.met + '/' + s.total + ' ✅'}</span><span class="lad-p3" style="color:${pcol(p3)}">${es ? 'Prob.' : 'Prob.'} ${pc(p3)}</span></div>
+          <div class="lad-bar"><i style="width:${Math.min(100, Math.max(0, s.progress))}%; background:${barCol}"></i></div>
+        </div>
+        <div class="lad-detail">
         <div class="lad-big"><span>${es ? 'Llevas' : 'Done'} <b>${s.progress}%</b></span><span>${es ? 'Te falta' : 'Left'} <b>${Math.max(0, 100 - s.progress)}%</b></span></div>
-        <div class="lad-bar"><i style="width:${Math.min(100, Math.max(0, s.progress))}%; background:${barCol}"></i></div>
         <ul class="lad-reqs">${reqs}</ul>
         <div class="lad-sep"></div>
         <div class="lad-sub">${es ? 'Probabilidad de lograrlo' : 'Probability'}</div>
@@ -91,13 +100,14 @@
         <div class="lad-meta">⏱️ ${s.etaLabel || '–'} · <span style="color:${cxc}; font-weight:700;">● ${es ? 'Dificultad' : 'Difficulty'}: ${s.complexityLabel || '–'}</span></div>
         ${s.bottleneck && s.bottleneck.label ? `<div class="lad-meta lad-bn">🔒 ${es ? 'Lo que más pesa' : 'Main blocker'}: <b>${s.bottleneck.label}</b></div>` : ''}
         <button type="button" class="btn btn-xs ${sel ? 'btn-primary' : 'btn-secondary'}" style="margin-top:8px;width:100%" onclick="setDetailTargetRank('${aff.id}','${s.rankId}')">${sel ? (es ? '✔ Mostrando en requisitos' : '✔ Shown below') : (es ? 'Ver en requisitos ↓' : 'Show in requirements ↓')}</button>
+        </div>
       </div>`;
     }).join('');
     return `<div class="lad-box">
       <div class="lad-title">🚀 ${es ? 'Camino de rangos' : 'Rank path'} <span class="lad-from">${es ? 'desde' : 'from'} ${rank.icon} ${getRankName(rank.id)}</span></div>
       <div class="lad-help">${es
         ? '✅ verde = requisito cumplido · "Llevas" = avance en requisitos de ese rango · La probabilidad baja en cada rango porque exige cumplir también los anteriores.'
-        : '✅ green = met · "Done" = progress on that rank’s requirements · Probability drops at each rank since it also requires the previous ones.'}</div>
+        : '✅ green = met · "Done" = progress on that rank’s requirements · Probability drops at each rank since it also requires the previous ones.'} ${es ? 'Toca un rango para ver el detalle.' : 'Tap a rank for details.'}</div>
       <div class="lad-row">${cards}</div>
     </div>`;
   };
