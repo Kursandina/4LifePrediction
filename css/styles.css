@@ -2844,21 +2844,35 @@ details.card[open] > summary::before {
 
 /* Camino de rangos (detalle de afiliado) */
 .lad-box { margin-bottom: 14px; padding: 12px; border-radius: var(--radius-md); background: var(--bg-subtle); border: 1px solid var(--border); }
-.lad-title { font-weight: 800; font-size: 0.85rem; margin-bottom: 4px; }
-.lad-from { font-weight: 600; color: var(--text-muted); margin-left: 6px; }
+.lad-title { font-weight: 800; font-size: 0.9rem; margin-bottom: 4px; }
+.lad-from { font-weight: 600; color: var(--text-muted); margin-left: 6px; font-size: 0.78rem; }
 .lad-help { font-size: 0.72rem; color: var(--text-muted); margin-bottom: 10px; }
-.lad-row { display: flex; align-items: stretch; gap: 6px; flex-wrap: wrap; }
-.lad-arrow { align-self: center; color: var(--text-muted); font-size: 1.4rem; }
-.lad-step { flex: 1 1 150px; min-width: 150px; text-align: left; cursor: pointer; padding: 10px; border-radius: 10px;
-  border: 1.5px solid var(--border); background: var(--bg-card, #fff); color: var(--text-primary); font: inherit; }
+.lad-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 10px; }
+.lad-step { padding: 12px; border-radius: 12px; border: 1.5px solid var(--border); background: var(--bg-card, #fff); color: var(--text-primary); display: flex; flex-direction: column; }
 .lad-step.sel { border-color: var(--primary, #2563eb); box-shadow: 0 0 0 2px rgba(37,99,235,.18); }
-.lad-head { display: flex; gap: 6px; align-items: center; font-size: 0.78rem; margin-bottom: 4px; }
-.lad-pos { font-size: 0.65rem; font-weight: 800; padding: 1px 6px; border-radius: 99px; background: rgba(37,99,235,.12); color: var(--primary, #2563eb); }
-.lad-name { font-weight: 700; }
-.lad-prob { font-size: 1.5rem; font-weight: 800; line-height: 1.1; }
-.lad-prob small { font-size: 0.65rem; font-weight: 600; color: var(--text-muted); }
-.lad-bar { height: 5px; border-radius: 3px; background: var(--border); margin: 6px 0; overflow: hidden; }
-.lad-bar i { display: block; height: 100%; background: var(--primary, #2563eb); }
-.lad-meta { font-size: 0.7rem; color: var(--text-secondary); margin-top: 2px; }
+.lad-step.done { border-color: #16a34a; background: rgba(22,163,74,.06); }
+.lad-head { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 0.85rem; margin-bottom: 6px; }
+.lad-pos { font-size: 0.65rem; font-weight: 800; padding: 2px 8px; border-radius: 99px; background: rgba(37,99,235,.12); color: var(--primary, #2563eb); }
+.lad-name { font-weight: 800; }
+.lad-status { font-size: 0.78rem; font-weight: 700; color: #b45309; margin-bottom: 6px; }
+.lad-status.ok { color: #15803d; }
+.lad-big { display: flex; justify-content: space-between; font-size: 0.78rem; color: var(--text-secondary); }
+.lad-big b { font-size: 1.15rem; color: var(--text-primary); }
+.lad-bar { height: 8px; border-radius: 4px; background: var(--border); margin: 5px 0 8px; overflow: hidden; }
+.lad-bar i { display: block; height: 100%; border-radius: 4px; }
+.lad-reqs { list-style: none; margin: 0; padding: 0; }
+.lad-req { padding: 5px 0; border-top: 1px dashed var(--border); }
+.lad-rq-top { display: flex; justify-content: space-between; gap: 8px; font-size: 0.74rem; }
+.lad-req.met .lad-rq-top { color: #15803d; }
+.lad-rbar { height: 4px; border-radius: 2px; background: var(--border); margin: 3px 0; overflow: hidden; }
+.lad-rbar i { display: block; height: 100%; background: #6366f1; }
+.lad-req.met .lad-rbar i { background: #16a34a; }
+.lad-rq-note { font-size: 0.68rem; color: var(--text-muted); }
+.lad-req.met .lad-rq-note { color: #15803d; font-weight: 600; }
+.lad-sep { height: 1px; background: var(--border); margin: 8px 0; }
+.lad-sub { font-size: 0.7rem; font-weight: 700; color: var(--text-secondary); margin-bottom: 4px; }
+.lad-probs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; text-align: center; margin-bottom: 6px; }
+.lad-probs b { display: block; font-size: 1.2rem; }
+.lad-probs small { font-size: 0.65rem; color: var(--text-muted); }
+.lad-meta { font-size: 0.72rem; color: var(--text-secondary); margin-top: 3px; }
 .lad-bn { color: var(--text-muted); }
-@media (max-width: 640px) { .lad-arrow { display: none; } .lad-step { flex-basis: 100%; } }
