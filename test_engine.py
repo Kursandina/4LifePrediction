@@ -924,6 +924,20 @@ class MultiCountryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             server._import_dataset('dataset_VE_2026-12-21.json', b'no es json')
 
+    def test_dp_is_kept_after_processing_only_target_next_time(self):
+        import storage
+        os.environ['MONGODB_URI'] = 'mongomock://keep'
+        storage._db = None
+        try:
+            self.countries.set_current('CO')
+            storage.upload_start('Target Report.csv', 'target', 1, 3); storage.upload_part('Target Report.csv', 0, b'abc')
+            storage.upload_start('Distributor Performance.csv', 'dp', 1, 3); storage.upload_part('Distributor Performance.csv', 0, b'xyz')
+            storage.uploads_clear(keep_names=('Distributor Performance.csv',))
+            self.assertEqual([u['name'] for u in storage.uploads_complete()], ['Distributor Performance.csv'])
+        finally:
+            os.environ.pop('MONGODB_URI', None)
+            storage._db = None
+
     def test_create_country_validation(self):
         c = self.countries
         with self.assertRaises(ValueError):

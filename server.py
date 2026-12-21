@@ -288,7 +288,7 @@ def _before_process():
         storage.snapshots_down(snapshots.default_snap_dir())
 
 
-def _after_process(result):
+def _after_process(result, keep=()):
     """Con MongoDB: guarda el dataset nuevo, los snapshots y borra los reportes subidos (ya no hacen falta)."""
     if not storage.enabled():
         return
@@ -299,10 +299,12 @@ def _after_process(result):
                               'executionTimeSeconds': result.get('executionTimeSeconds'), 'stats': result.get('stats'),
                               'country': countries.current()})
     storage.snapshots_up(snapshots.default_snap_dir())
-    storage.uploads_clear()
+    storage.uploads_clear(keep_names=keep)          # el Distributor Performance usado se conserva para el próximo Target
     _uploads_sig.pop(countries.current(), None)
     udir = _uploads_dir()
     for fn in os.listdir(udir):
+        if fn in keep:
+            continue
         try:
             os.remove(os.path.join(udir, fn))
         except OSError:
@@ -321,7 +323,7 @@ def _execute_process(target_f, dp_f, force=False, progress=None):
                          f'Parece un archivo viejo; si es intencional, procésalo con "forzar".')
     result = processor.run_integration(target_f, dp_f, progress=progress)
     _cached_info.clear()
-    _after_process(result)
+    _after_process(result, keep=(os.path.basename(dp_f),))
     result['exportFile'] = _export_dataset()
     dp_last = (result.get('monthsTracked') or [None])[0]
     warning = None

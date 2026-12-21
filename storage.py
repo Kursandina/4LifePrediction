@@ -286,7 +286,11 @@ def upload_delete(name, country=None):
     db().uploads.delete_many({'_id': uid})
 
 
-def uploads_clear(country=None):
+def uploads_clear(country=None, keep_names=()):
+    """Borra los reportes subidos del país, salvo los nombres en keep_names (p. ej. el Distributor Performance
+    vigente, que solo se sube una vez al mes y se reutiliza al procesar cada Target Report)."""
     for d in list(_uploads_of(country)):
+        if (d.get('name') or d['_id']) in keep_names:
+            continue
         _blob_delete(f'upload:{d["_id"]}')
         db().uploads.delete_many({'_id': d['_id']})

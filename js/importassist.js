@@ -253,7 +253,11 @@ async function iaUploadFiles(fileList, host) {
   } else {
     const have = got.target ? 'Target Report' : 'Distributor Performance';
     const miss = got.target ? 'Distributor Performance' : 'Target Report';
-    iaPaint(host, `✅ ${iaL('Recibí el', 'Received')} <strong>${have}</strong>. ${iaL('Falta el', 'Still missing the')} <strong>${miss}</strong> ${iaL('del mismo corte; súbelo y se procesa solo.', 'from the same cut; upload it and it will process automatically.')}
+    const hint = got.target
+      ? iaL('Aún no hay un Distributor Performance cargado. Súbelo una vez (es mensual): luego, cada Target Report se procesa solo, reutilizándolo.',
+            'No Distributor Performance loaded yet. Upload it once (it is monthly): after that each Target Report is processed on its own, reusing it.')
+      : iaL('Falta el Target Report del mismo corte; súbelo y se procesa solo.', 'The Target Report from the same cut is missing; upload it and it will process automatically.');
+    iaPaint(host, `✅ ${iaL('Recibí el', 'Received')} <strong>${have}</strong>. ${hint}
       <button class="btn btn-secondary btn-sm" style="margin-left:8px;" onclick="iaProcess(false,'${host}')">${iaL('Procesar con el último que haya', 'Process with latest available')}</button>`, 'warn');
   }
   if (typeof pollServerStatus === 'function') pollServerStatus();
