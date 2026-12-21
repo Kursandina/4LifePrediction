@@ -74,6 +74,8 @@ async function iaJson(r) {
   throw new Error(iaHttpError(r.status, txt));
 }
 
+function iaExportUrl() { return '/api/dataset/export' + (typeof CT !== 'undefined' && CT.code ? '?country=' + encodeURIComponent(CT.code) : ''); }
+
 // ───────────── Procesar (en segundo plano en local, síncrono en Vercel serverless) ─────────────
 async function iaProcess(force, host) {
   host = host || 'serverProcessStatus';
@@ -94,7 +96,7 @@ async function iaProcess(force, host) {
         if (btn) btn.disabled = false;
         return false;
       }
-      res = { activeMonth: d.activeMonth, seconds: d.seconds || d.executionTimeSeconds, targetFile: d.targetFile, dpFile: d.dpFile };
+      res = { activeMonth: d.activeMonth, seconds: d.seconds || d.executionTimeSeconds, targetFile: d.targetFile, dpFile: d.dpFile, exportFile: d.exportFile };
       warning = d.warning || null;
     } else {
       const r = await fetch('/api/process?async=1' + (force ? '&force=1' : ''), { method: 'POST', credentials: 'same-origin' });
@@ -128,7 +130,10 @@ async function iaProcess(force, host) {
     iaPaint(host, `<div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
         <div><div style="font-weight:800; color:var(--success);">✅ ${iaL('Listo en', 'Done in')} ${res.seconds}s · ${iaL('mes', 'month')} <strong>${iaEsc(iaMonthName(res.activeMonth))}</strong></div>
           <div style="font-size:0.78rem; color:var(--text-secondary); margin-top:2px;">${store.affiliates.length.toLocaleString('es-CO')} ${iaL('afiliados cargados', 'affiliates loaded')} · ${iaEsc(res.targetFile)} + ${iaEsc(res.dpFile)}</div>
-          ${warning ? `<div style="margin-top:6px; font-size:0.78rem; color:var(--amber); font-weight:600;">⚠️ ${iaEsc(warning)}</div>` : ''}</div>
+          ${warning ? `<div style="margin-top:6px; font-size:0.78rem; color:var(--amber); font-weight:600;">⚠️ ${iaEsc(warning)}</div>` : ''}
+          ${res.exportFile ? `<div style="margin-top:8px; font-size:0.8rem;">📦 ${iaL('Archivo para subir a la nube', 'File to upload to the cloud')}: <strong>${iaEsc(res.exportFile)}</strong>
+            · <a href="${iaExportUrl()}" download="${iaEsc(res.exportFile)}">${iaL('Descargar', 'Download')}</a>
+            <span style="color:var(--text-muted);">(${iaL('también quedó en la carpeta exports/', 'also saved in the exports/ folder')})</span></div>` : ''}</div>
         <div style="display:flex; gap:8px;"><button class="btn btn-primary btn-sm" onclick="navigateTo('dashboard')">📊 ${iaL('Ver Dashboard', 'Dashboard')}</button>
           <button class="btn btn-secondary btn-sm" onclick="navigateTo('today')">✅ ${iaL('Qué hacer hoy', 'Today')}</button></div></div>`, warning ? 'warn' : 'ok');
     if (btn) { btn.disabled = false; btn.innerHTML = `⚡ ${iaL('Procesar de nuevo', 'Process again')}`; }
@@ -225,6 +230,16 @@ async function iaUploadFiles(fileList, host) {
     }
   }
   IA.status = null;
+  if (got.dataset) {                       // dataset ya procesado en local: no hay nada que procesar en la nube
+    const ok = await store.loadFromServerDataset();
+    iaRefreshCoverage();
+    iaPaint(host, `<div style="font-weight:800; color:var(--success);">✅ ${iaL('Dataset instalado', 'Dataset installed')}: ${iaEsc(got.dataset)}</div>
+      <div style="font-size:0.78rem; color:var(--text-secondary); margin-top:2px;">${iaL('Se cargó sin procesar nada en la nube.', 'Loaded without processing anything in the cloud.')}</div>
+      <div style="margin-top:8px;"><button class="btn btn-primary btn-sm" onclick="navigateTo('dashboard')">📊 ${iaL('Ver Dashboard', 'Dashboard')}</button></div>`, ok ? 'ok' : 'warn');
+    renderSidebar(); renderHeader();
+    if (typeof pollServerStatus === 'function') pollServerStatus();
+    return;
+  }
   let hasBoth = Boolean(got.target && got.dp);
   if (!hasBoth) {
     try {
@@ -247,7 +262,7 @@ async function iaUploadFiles(fileList, host) {
 
 function iaPickFiles() {
   const inp = document.createElement('input');
-  inp.type = 'file'; inp.multiple = true; inp.accept = '.csv,.txt,.xls,.xlsx,.xlsb,.gz';
+  inp.type = 'file'; inp.multiple = true; inp.accept = '.csv,.txt,.xls,.xlsx,.xlsb,.json,.gz';
   inp.onchange = () => iaUploadFiles(inp.files, document.getElementById('iaBanner') ? 'iaBannerStatus' : 'serverProcessStatus');
   inp.click();
 }

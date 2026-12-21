@@ -271,6 +271,21 @@ def uploads_materialize(directory, country=None):
     return out
 
 
+def upload_bytes(name, country=None):
+    """Bytes completos de un archivo subido por partes."""
+    uid = _uid(name, country)
+    meta = db().uploads.find_one({'_id': uid})
+    if not meta or meta.get('got', 0) < meta.get('total', 1):
+        raise ValueError('La subida no está completa.')
+    return _blob_get(f'upload:{uid}', meta['total'])
+
+
+def upload_delete(name, country=None):
+    uid = _uid(name, country)
+    _blob_delete(f'upload:{uid}')
+    db().uploads.delete_many({'_id': uid})
+
+
 def uploads_clear(country=None):
     for d in list(_uploads_of(country)):
         _blob_delete(f'upload:{d["_id"]}')

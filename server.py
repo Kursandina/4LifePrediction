@@ -10,6 +10,7 @@ import socketserver
 import os
 import sys
 import json
+import re
 import time
 import zlib
 from urllib.parse import urlparse, parse_qs, urlencode, unquote
@@ -187,7 +188,63 @@ def describe_candidates(c):
 
 
 ALLOWED_UPLOAD_EXT = ('.csv', '.txt', '.xls', '.xlsx', '.xlsb',
-                      '.csv.gz', '.txt.gz', '.xls.gz', '.xlsx.gz', '.xlsb.gz')
+                      '.csv.gz', '.txt.gz', '.xls.gz', '.xlsx.gz', '.xlsb.gz',
+                      '.json', '.json.gz')           # .json/.json.gz: dataset ya procesado (dataset_PAÍS_AAAA-MM-DD)
+DATASET_NAME_RE = re.compile(r'^dataset_([A-Z]{2})_(\d{4}-\d{2}-\d{2})\.json(\.gz)?$')
+EXPORT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'exports')
+
+
+def export_name(code=None, day=None):
+    """Nombre del dataset listo para enviar a la nube: dataset_<PAÍS>_<AAAA-MM-DD del día de carga>.json"""
+    return f'dataset_{(code or countries.current()).upper()}_{day or datetime.now().strftime("%Y-%m-%d")}.json'
+
+
+def _export_dataset():
+    """Tras procesar en local: copia el dataset del país a exports/ con el nombre dataset_<PAÍS>_<fecha>.json."""
+    if os.environ.get('VERCEL') or storage.enabled():
+        return None
+    try:
+        os.makedirs(EXPORT_DIR, exist_ok=True)
+        name = export_name()
+        import shutil
+        shutil.copyfile(_dataset_file(), os.path.join(EXPORT_DIR, name))
+        return name
+    except OSError as e:
+        print(f'[export] no se pudo copiar el dataset: {e}')
+        return None
+
+
+def _import_dataset(name, raw):
+    """Instala un dataset ya procesado (subido como dataset_<PAÍS>_<fecha>.json[.gz]) sin procesar nada en la nube."""
+    m = DATASET_NAME_RE.match(name)
+    if not m:
+        raise ValueError('El nombre debe ser dataset_<PAÍS>_<AAAA-MM-DD>.json, por ejemplo dataset_CA_2026-12-21.json.')
+    code = m.group(1)
+    if code != countries.current():
+        raise ValueError(f'Ese dataset es del país {code} y estás en {countries.current()}. Cambia de país arriba a la derecha y vuelve a subirlo.')
+    if raw[:2] == b'\x1f\x8b':
+        raw = zlib.decompress(raw, 16 + zlib.MAX_WBITS)
+    try:
+        data = json.loads(raw.decode('utf-8'))
+    except ValueError:
+        raise ValueError('El archivo no es un dataset válido (no se pudo leer como JSON).')
+    if not isinstance(data, dict) or not data.get('activeMonth') or not ('rows' in data or 'affiliates' in data):
+        raise ValueError('El archivo no parece un dataset procesado de 4Life (falta activeMonth o los afiliados).')
+    meta = {'generatedAt': data.get('generatedAt'), 'activeMonth': data.get('activeMonth'),
+            'executionTimeSeconds': data.get('executionTimeSeconds'), 'stats': data.get('stats'),
+            'country': code, 'importedFrom': name}
+    if storage.enabled():
+        storage.dataset_put(raw, meta)
+    else:
+        f = _dataset_file()
+        os.makedirs(os.path.dirname(f), exist_ok=True)
+        with open(f, 'wb') as fh:
+            fh.write(raw)
+        with open(f + '.gz', 'wb') as fh:
+            fh.write(__import__('gzip').compress(raw, compresslevel=6))
+    _cached_info.clear()
+    return {'activeMonth': data.get('activeMonth'), 'country': code, 'name': name}
+
 MAX_UPLOAD_BYTES = 400 * 1024 * 1024
 _PROC = {'country': None, 'running': False, 'stage': '', 'pct': 0, 'result': None, 'error': None, 'startedAt': None, 'warning': None}
 _PROC_LOCK = threading.Lock()
@@ -195,6 +252,8 @@ _PROC_LOCK = threading.Lock()
 
 def classify_report(name, head):
     """'target' | 'dp' | None según el nombre del archivo o su encabezado (soporta .gz)."""
+    if DATASET_NAME_RE.match(name):
+        return 'dataset'
     n = name.lower()
     if 'target' in n or ('who' in n and 'close' in n):
         return 'target'
@@ -263,6 +322,7 @@ def _execute_process(target_f, dp_f, force=False, progress=None):
     result = processor.run_integration(target_f, dp_f, progress=progress)
     _cached_info.clear()
     _after_process(result)
+    result['exportFile'] = _export_dataset()
     dp_last = (result.get('monthsTracked') or [None])[0]
     warning = None
     if dp_last and result.get('activeMonth'):
@@ -284,7 +344,7 @@ def _run_process_thread(target_f, dp_f, force, country=None):
         result, total_t, warning = _execute_process(target_f, dp_f, force=force, progress=prog)
         _PROC.update({'country': countries.current(), 'result': {'activeMonth': result.get('activeMonth'), 'stats': result.get('stats'),
                                  'seconds': round(total_t, 1), 'targetFile': os.path.basename(target_f),
-                                 'dpFile': os.path.basename(dp_f)},
+                                 'dpFile': os.path.basename(dp_f), 'exportFile': result.get('exportFile')},
                       'warning': warning, 'error': None, 'pct': 100, 'stage': 'Listo'})
     except Exception as e:
         import traceback
@@ -305,7 +365,7 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
     COUNTRY_FREE = ('/api/auth/', '/api/admin/', '/api/countries')
     ADMIN_API_PREFIXES = ('/api/admin', '/api/email', '/api/contacts')
     # Cargar archivos y procesar: administradores, o usuarios con permiso de edición sobre el país elegido
-    EDIT_API_PREFIXES = ('/api/upload', '/api/process')
+    EDIT_API_PREFIXES = ('/api/upload', '/api/process', '/api/dataset/export')
 
     CSP = ("default-src 'self'; "
            "script-src 'self' 'unsafe-inline' https://accounts.google.com https://cdn.sheetjs.com; "
@@ -700,11 +760,20 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
                 kind = classify_report(name, data[:8192])
                 if not kind:
                     return self.send_json({'error': 'unknown_report', 'message':
-                                           f'No reconozco "{name}" como Target Report ni Distributor Performance.'}, status=400)
+                                           f'No reconozco "{name}" como Target Report, Distributor Performance ni dataset_<PAÍS>_<fecha>.json.'}, status=400)
                 storage.upload_start(name, kind, total, size)
             res = storage.upload_part(name, idx, data)
         except ValueError as e:
             return self.send_json({'error': 'bad_chunk', 'message': str(e)}, status=400)
+        if res['complete'] and res.get('kind') == 'dataset':
+            try:
+                info = _import_dataset(name, storage.upload_bytes(name))
+            except (ValueError, zlib.error) as e:
+                storage.upload_delete(name)
+                return self.send_json({'error': 'bad_dataset', 'message': str(e)}, status=400)
+            storage.upload_delete(name)
+            auth.audit('dataset_import', by=(self._user() or {}).get('email'), country=countries.current(), name=name[:120])
+            return self.send_json({'saved': name, 'kind': 'dataset', 'complete': True, 'activeMonth': info['activeMonth']})
         if res['complete']:
             return self.send_json({'saved': name, 'kind': res['kind'], 'sizeMB': round(size / 1e6, 1), 'complete': True})
         return self.send_json({'partial': True, 'got': res['got'], 'total': res['total']})
@@ -747,6 +816,27 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
 
         if parsed.path == '/api/process/status':
             return self.send_json(dict(_PROC))
+
+        # Descarga del dataset del país con el nombre listo para la nube: dataset_<PAÍS>_<AAAA-MM-DD>.json
+        if parsed.path == '/api/dataset/export':
+            try:
+                if storage.enabled():
+                    gz = storage.dataset_gz()
+                    body = zlib.decompress(gz, 16 + zlib.MAX_WBITS) if gz else None
+                else:
+                    ds = _dataset_file()
+                    body = open(ds, 'rb').read() if os.path.exists(ds) else None
+            except Exception as e:
+                return self.send_json({'error': 'storage_error', 'message': str(e)}, status=503)
+            if body is None:
+                return self.send_json({'error': 'dataset_not_found', 'message': 'Dataset aún no procesado.'}, status=404)
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json; charset=utf-8')
+            self.send_header('Content-Disposition', f'attachment; filename="{export_name()}"')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
 
         # Con MongoDB el dataset vive en la base (no en disco)
         if storage.enabled() and parsed.path in ('/data/dataset.json', '/api/dataset'):
@@ -840,7 +930,17 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
             if not kind:
                 os.remove(tmp)
                 return self.send_json({'error': 'unknown_report', 'message':
-                                       f'No reconozco "{name}" como Target Report ni Distributor Performance.'}, status=400)
+                                       f'No reconozco "{name}" como Target Report, Distributor Performance ni dataset_<PAÍS>_<fecha>.json.'}, status=400)
+            if kind == 'dataset':
+                try:
+                    with open(tmp, 'rb') as fh:
+                        info = _import_dataset(name, fh.read())
+                except (ValueError, zlib.error) as e:
+                    os.remove(tmp)
+                    return self.send_json({'error': 'bad_dataset', 'message': str(e)}, status=400)
+                os.remove(tmp)
+                auth.audit('dataset_import', by=_u.get('email'), country=countries.current(), name=name[:120])
+                return self.send_json({'saved': name, 'kind': 'dataset', 'activeMonth': info['activeMonth']})
             os.replace(tmp, os.path.join(udir, name))
             return self.send_json({'saved': name, 'kind': kind, 'sizeMB': round(n / 1e6, 1)})
 
@@ -885,6 +985,7 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
                     'stats': result.get('stats'),
                     'targetFile': os.path.basename(target_f),
                     'dpFile': os.path.basename(dp_f),
+                    'exportFile': result.get('exportFile'),
                     'warning': warning,
                     'message': f'¡Procesado con éxito en {total_t} segundos!'
                 })

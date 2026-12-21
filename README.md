@@ -233,3 +233,8 @@ Los usuarios creados antes de esta versión conservan su acceso de lectura y no 
 
 ### 🚀 Camino de rangos
 El detalle de cada afiliado muestra los próximos 3 rangos con su probabilidad a 1/3/6 meses, tiempo estimado, dificultad, requisitos cumplidos y el principal obstáculo (la probabilidad baja en cada rango porque exige cumplir los anteriores). Los PDF de afiliado y de líder incluyen el desglose completo por rango.
+
+## 📦 Procesar en local y subir el dataset a la nube
+Los reportes grandes pueden pasar el límite de tiempo/memoria de Vercel. Alternativa sin procesar en la nube:
+1. En tu computador: `python server.py`, elige el país, sube los dos reportes y procesa. Al terminar crea `exports/dataset_<PAÍS>_<AAAA-MM-DD>.json` (país y día de la carga; p. ej. `dataset_CA_2026-12-21.json`) y muestra un enlace para descargarlo (`/api/dataset/export?country=XX`).
+2. En la app de la nube: elige el mismo país en *Importar Datos* y arrastra ese archivo (`.json` o `.json.gz`). Se instala tal cual, sin procesar. Si el país del nombre no coincide con el país activo, la app lo rechaza.

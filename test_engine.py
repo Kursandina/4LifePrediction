@@ -913,6 +913,17 @@ class MultiCountryTests(unittest.TestCase):
         self.assertEqual(c.dept_code('Sao Paulo', 'BR'), 'BR-SP')
         self.assertIsNone(c.dept_code('Narnia', 'VE'))
 
+    def test_dataset_export_name_and_import_rules(self):
+        import server
+        self.assertEqual(server.export_name('ca', '2026-12-21'), 'dataset_CA_2026-12-21.json')
+        self.assertEqual(server.classify_report('dataset_CA_2026-12-21.json.gz', b''), 'dataset')
+        self.assertIsNone(server.classify_report('dataset.json', b''))
+        self.countries.set_current('VE')
+        with self.assertRaises(ValueError):
+            server._import_dataset('dataset_CA_2026-12-21.json', b'{}')      # país distinto al activo
+        with self.assertRaises(ValueError):
+            server._import_dataset('dataset_VE_2026-12-21.json', b'no es json')
+
     def test_create_country_validation(self):
         c = self.countries
         with self.assertRaises(ValueError):
