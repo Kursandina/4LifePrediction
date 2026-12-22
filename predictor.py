@@ -18,6 +18,11 @@ import json
 import math
 import os
 
+try:
+    import numpy as np
+except ImportError:          # sin numpy se usa la versión escalar (más lenta, mismo resultado)
+    np = None
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_FILE = os.path.join(BASE_DIR, 'config', 'complexity.json')
 
@@ -169,6 +174,17 @@ def apply_isotonic(curve, x):
 
 
 def _auc(scores, labels):
+    """AUC por suma de rangos (con rangos promedio en los empates)."""
+    if np is not None:
+        sc, lb = np.asarray(scores, dtype=float), np.asarray(labels).astype(bool)
+        n_pos = int(lb.sum())
+        n_neg = len(lb) - n_pos
+        if not n_pos or not n_neg:
+            return None
+        _, inv, cnt = np.unique(sc, return_inverse=True, return_counts=True)
+        end = np.cumsum(cnt)
+        avg = end - (cnt - 1) / 2.0                     # rango promedio (base 1) de cada valor distinto
+        return float((avg[inv][lb].sum() - n_pos * (n_pos + 1) / 2.0) / (n_pos * n_neg))
     pos = [s for s, l in zip(scores, labels) if l]
     neg = [s for s, l in zip(scores, labels) if not l]
     if not pos or not neg:
@@ -235,7 +251,8 @@ def build_features(spec, peak, vp, lp3, ov, vp_s, lp3_s, ov_s, h, stats=None):
 
 
 def train_logistic(X, y, l2=3.0, iters=30):
-    import numpy as np
+    if np is None:
+        raise ImportError('numpy no instalado')
     X = np.asarray(X, dtype=float)
     y = np.asarray(y, dtype=float)
     mu = X.mean(0)
@@ -264,93 +281,219 @@ def predict_logistic(model, x):
     return 1.0 / (1.0 + math.exp(-_clip(z, -30, 30)))
 
 
-def _eval_split(model, rows, base_train):
-    ys = [r['y'] for r in rows]
-    ps = [predict_logistic(model, r['x']) for r in rows]
-    n = len(ys)
-    out = {'n': n, 'baseRate': round(sum(ys) / n * 100, 2)}
-    out['auc'] = None if _auc(ps, ys) is None else round(_auc(ps, ys), 3)
-    out['brier'] = round(sum((p - y) ** 2 for p, y in zip(ps, ys)) / n, 4)
-    out['brierNaive'] = round(sum((base_train - y) ** 2 for y in ys) / n, 4)
-    out['aucBaselineLP3'] = None if _auc([r['lp3'] for r in rows], ys) is None else round(_auc([r['lp3'] for r in rows], ys), 3)
-    sub = [(p, y) for p, y, r in zip(ps, ys, rows) if r['peak'] >= 1]
-    if sub:
-        a = _auc([s[0] for s in sub], [s[1] for s in sub])
-        out['aucRankedOnly'] = None if a is None else round(a, 3)
-    # Lift del 10% superior
-    order = sorted(range(n), key=lambda i: -ps[i])
-    top = order[:max(1, n // 10)]
-    tot_pos = sum(ys)
-    out['top10pctCapturesAdvances'] = round(sum(ys[i] for i in top) / tot_pos * 100, 1) if tot_pos else None
-    bins = []
-    for lo, hi in [(0, .03), (.03, .06), (.06, .1), (.1, .2), (.2, .35), (.35, 1.01)]:
-        idx = [i for i, p in enumerate(ps) if lo <= p < hi]
-        if idx:
-            bins.append({'range': f"{round(lo*100)}-{min(100, round(hi*100))}%", 'n': len(idx),
-                         'predicted': round(sum(ps[i] for i in idx) / len(idx) * 100, 1),
-                         'observed': round(sum(ys[i] for i in idx) / len(idx) * 100, 1)})
-    out['reliability'] = bins
+# ───────────────────────── Núcleo vectorizado (NumPy) ─────────────────────────
+# Mismas fórmulas que las funciones escalares de arriba, sobre todos los afiliados a la vez.
+# Las series van alineadas a la derecha (última columna = mes más reciente) con `m` = meses válidos.
+_ERF = np.frompyfunc(math.erf, 1, 1) if np is not None else None
+
+
+def _phi_np(z):
+    return 0.5 * (1.0 + _ERF(z / _SQRT2).astype(float))
+
+
+def _drift_np(tail, m):
+    """Deriva y volatilidad por fila; `tail` (n, 7) alineada a la derecha."""
+    w = tail.shape[1]
+    diffs = np.diff(tail, axis=1)
+    age = np.arange(w - 2, -1, -1)                       # 0 = diferencia más reciente
+    n = np.clip(m - 1, 0, w - 1)
+    valid = age[None, :] < n[:, None]
+    d = np.where(valid, diffs, 0.0)
+    wt = np.where(valid, 0.8 ** age, 0.0)
+    nz = np.maximum(n, 1)
+    v = (d * wt).sum(1) / np.where(n > 0, wt.sum(1), 1.0)
+    mean = d.sum(1) / nz
+    sig = np.sqrt((np.where(valid, d - mean[:, None], 0.0) ** 2).sum(1) / nz)
+    sig = np.where(n == 1, np.abs(d[:, -1]) * 0.5, sig)
+    return v, sig
+
+
+def _active_np(tail, m):
+    """(meses con VP >= 100, meses válidos) en los últimos 6."""
+    t6 = tail[:, -6:]
+    age = np.arange(t6.shape[1] - 1, -1, -1)
+    n = np.minimum(m, 6)
+    return ((t6 >= 100) & (age[None, :] < n[:, None])).sum(1), n
+
+
+def _p_volume_np(cur, req, v, sig, k):
+    """P(valor >= req en el cierre k) por fila; 1 donde no hay requisito."""
+    if k <= 0:
+        return np.where((req <= 0) | (cur >= req), 1.0, 0.0)
+    out = np.ones(len(cur))
+    i = np.flatnonzero(req > 0)
+    if len(i):
+        sd = np.maximum(sig[i], 0.04 * req[i]) * math.sqrt(k)
+        out[i] = _phi_np((cur[i] + v[i] * k - req[i]) / sd)
     return out
 
 
-def run_backtest(dp_history, rank_by_id, rank_by_order):
+def _p_vp_np(vp, cons, k):
+    if k <= 0:
+        return np.where(vp >= 100, 1.0, 0.0)
+    return np.where(vp >= 100, 0.5 + 0.45 * cons, cons * 0.85)
+
+
+class _Vol:
+    """Volúmenes, derivas y consistencia de un grupo de filas."""
+
+    def __init__(self, vp, lp3, ov, t_vp, t_lp3, t_ov, m):
+        self.vp, self.lp3, self.ov = vp, lp3, ov
+        self.v3, self.s3 = _drift_np(t_lp3, m)
+        self.vo, self.so = _drift_np(t_ov, m)
+        self.ok, self.n6 = _active_np(t_vp, m)
+        self.cons = (self.ok + 1.0) / (self.n6 + 2.0)
+
+    def take(self, i):
+        o = object.__new__(_Vol)
+        for a, x in self.__dict__.items():
+            setattr(o, a, x[i])
+        return o
+
+    def prob(self, rq_lp, rq3, rqo, k):
+        p = np.where(rq_lp > 0, _p_vp_np(self.vp, self.cons, k), 1.0)
+        p = p * _p_volume_np(self.lp3, rq3, self.v3, self.s3, k)
+        return p * _p_volume_np(self.ov, rqo, self.vo, self.so, k)
+
+    def features(self, rq_lp, rq3, rqo, peak, h):
+        """Matriz (n, 16): mismas columnas y orden que FEATURE_NAMES."""
+        prog3 = np.minimum(self.lp3 / np.where(rq3 > 0, rq3, 1500.0), 1.0)
+        progo = np.minimum(self.ov / np.where(rqo > 0, rqo, 30000.0), 1.0)
+        b3, bo = np.maximum(self.lp3, 50.0), np.maximum(self.ov, 200.0)
+        f = lambda c: c.astype(float)
+        return np.column_stack([
+            prog3, progo, np.log1p(np.maximum(self.lp3, 0)) / 10.0, np.log1p(np.maximum(self.ov, 0)) / 14.0,
+            f(self.vp >= 100), self.cons,
+            np.clip(self.v3 / b3, -1, 1), np.clip(self.vo / bo, -1, 1), np.clip(self.s3 / b3, 0, 2),
+            self.prob(rq_lp, rq3, rqo, h),
+            np.minimum(self.vp, 300.0) / 300.0,
+            f(peak == 0), f(peak == 1), f(peak == 2), f((peak >= 3) & (peak <= 5)),
+            prog3 * f(peak >= 1),
+        ])
+
+
+def predict_logistic_np(model, X):
+    """predict_logistic para una matriz completa."""
+    w, mu, sd = (np.asarray(model[k], dtype=float) for k in ('w', 'mu', 'sd'))
+    c = min(len(w) - 1, len(mu), len(sd), X.shape[1])
+    z = w[0] + ((X[:, :c] - mu[:c]) / sd[:c]) @ w[1:c + 1]
+    return 1.0 / (1.0 + np.exp(-np.clip(z, -30, 30)))
+
+
+def history_groups(dp_history, rank_by_id, min_len):
+    """Agrupa el historial por número de meses en matrices cronológicas (n, meses).
+    Devuelve [(índices en dp_history, vp, lp3, ov, orden de rango pagado, orden de HighRank)]."""
+    order_of = {k: v['order'] for k, v in rank_by_id.items()}
+    groups = {}
+    for i, rec in enumerate(dp_history.values()):
+        hist = rec.get('history') or []
+        if len(hist) >= min_len:
+            groups.setdefault(len(hist), []).append((i, rec, hist))
+    out = []
+    for n, items in groups.items():
+        def mat(key):
+            return np.array([[h.get(key) or 0.0 for h in hist] for _, _, hist in items], dtype=float)[:, ::-1]
+        orders = np.array([[order_of.get(h.get('paidRank'), 0) for h in hist] for _, _, hist in items], dtype=int)[:, ::-1]
+        out.append((np.array([i for i, _, _ in items]), mat('vp'), mat('lp3'), mat('ov'), orders,
+                    np.array([order_of.get(rec.get('highestRank'), 0) for _, rec, _ in items], dtype=int)))
+    return out
+
+
+def window(M, t, w):
+    """Últimas w columnas hasta el mes t incluido, rellenando con ceros a la izquierda."""
+    a = M[:, max(0, t + 1 - w):t + 1]
+    return a if a.shape[1] == w else np.hstack([np.zeros((len(a), w - a.shape[1])), a])
+
+
+def _calibration_bins(ps, ys, edges, key, label):
+    bins = []
+    for lo, hi in edges:
+        i = (ps >= lo) & (ps < hi)
+        if i.any():
+            bins.append({'range': label(lo, hi), 'n': int(i.sum()),
+                         'predicted': round(float(ps[i].mean()) * 100, 1),
+                         key: round(float(ys[i].mean()) * 100, 1)})
+    return bins
+
+
+def _eval_split(model, X, ys, peak, lp3, base_train):
+    ps = predict_logistic_np(model, X)
+    n = len(ys)
+    r3 = lambda a: None if a is None else round(a, 3)
+    out = {'n': n, 'baseRate': round(float(ys.sum()) / n * 100, 2)}
+    out['auc'] = r3(_auc(ps, ys))
+    out['brier'] = round(float(((ps - ys) ** 2).mean()), 4)
+    out['brierNaive'] = round(float(((base_train - ys) ** 2).mean()), 4)
+    out['aucBaselineLP3'] = r3(_auc(lp3, ys))
+    sub = peak >= 1
+    if sub.any():
+        out['aucRankedOnly'] = r3(_auc(ps[sub], ys[sub]))
+    # Lift del 10% superior
+    top = np.argsort(-ps, kind='stable')[:max(1, n // 10)]
+    tot_pos = float(ys.sum())
+    out['top10pctCapturesAdvances'] = round(float(ys[top].sum()) / tot_pos * 100, 1) if tot_pos else None
+    out['reliability'] = _calibration_bins(
+        ps, ys, [(0, .03), (.03, .06), (.06, .1), (.1, .2), (.2, .35), (.35, 1.01)], 'observed',
+        lambda lo, hi: f"{round(lo*100)}-{min(100, round(hi*100))}%")
+    return out
+
+
+def run_backtest(dp_history, rank_by_id, rank_by_order, groups=None):
     """
-    Backtest cronologico con regresion logistica (requiere numpy solo para ENTRENAR).
+    Backtest cronologico con regresion logistica (requiere numpy).
     Para cada afiliado y mes t: features con datos <= t; y = nuevo pico de rango pagado en t+1..t+h.
     Validacion temporal: entrena con meses antiguos y mide en los mas recientes.
     """
-    try:
-        import numpy  # noqa: F401
-    except Exception:
+    if np is None:
         return {'models': {}, 'metrics': {'note': 'numpy no instalado: se usa el modelo fisico sin calibrar'}}
 
-    by_h = {h: [] for h in BACKTEST_HORIZONS}
-    for rec in dp_history.values():
-        hist = list(reversed(rec.get('history', [])))
-        n = len(hist)
+    max_order = max(rank_by_order)
+    req = np.zeros((max_order + 2, 3))
+    for o, sp in rank_by_order.items():
+        req[o] = (sp['req_lp'], sp['req_lvl3_glp'], sp['req_org_lp'])
+
+    parts = {h: [] for h in BACKTEST_HORIZONS}
+    for idx, VP, L3, OV, orders, hi_now in (groups or history_groups(dp_history, rank_by_id, 2)):
+        n = VP.shape[1]
         if n < 8:
             continue
-        orders = [rank_by_id.get(h.get('paidRank'), {'order': 0})['order'] for h in hist]
-        hi_now = rank_by_id.get(rec.get('highestRank'), {'order': 0})['order']
-        if hi_now > max(orders):
-            continue
-        vps = [h['vp'] for h in hist]
-        lp3s = [h['lp3'] for h in hist]
-        ovs = [h['ov'] for h in hist]
+        peaks = np.maximum.accumulate(orders, axis=1)
         for t in range(3, n - 1):
-            if vps[t] < 50 and lp3s[t] <= 0:
+            i = np.flatnonzero((hi_now <= peaks[:, -1]) & ~((VP[:, t] < 50) & (L3[:, t] <= 0))
+                               & (peaks[:, t] < max_order))
+            if not len(i):
                 continue
-            peak = max(orders[:t + 1])
-            target = rank_by_order.get(peak + 1)
-            if not target:
-                continue
+            peak = peaks[i, t]
+            rq = req[peak + 1]
+            m = np.full(len(i), t + 1)
+            vol = _Vol(VP[i, t], L3[i, t], OV[i, t], window(VP[i], t, 7), window(L3[i], t, 7), window(OV[i], t, 7), m)
             for h in BACKTEST_HORIZONS:
                 if t + h > n - 1:
                     continue
-                y = 1 if max(orders[t + 1:t + 1 + h]) > peak else 0
-                x = build_features(target, peak, vps[t], lp3s[t], ovs[t],
-                                   vps[:t + 1], lp3s[:t + 1], ovs[:t + 1], h)
-                by_h[h].append({'t': t, 'x': x, 'y': y, 'peak': peak, 'lp3': lp3s[t]})
+                y = (orders[i, t + 1:t + 1 + h].max(1) > peak).astype(float)
+                parts[h].append((idx[i], np.full(len(i), t), vol.features(rq[:, 0], rq[:, 1], rq[:, 2], peak, h), y, peak, vol.lp3))
 
     models, metrics = {}, {'horizons': {}}
     total = 0
-    for h, rows in by_h.items():
-        if len(rows) < 500:
+    for h, ps in parts.items():
+        if sum(len(p[3]) for p in ps) < 500:
             continue
-        total = max(total, len(rows))
-        ts = sorted(set(r['t'] for r in rows))
-        cut = ts[max(1, int(len(ts) * 0.6))] if len(ts) > 1 else ts[0] + 1
-        train = [r for r in rows if r['t'] < cut]
-        test = [r for r in rows if r['t'] >= cut]
-        if len(train) < 300 or len(test) < 100:
-            train, test = rows, []
-        m_val = train_logistic([r['x'] for r in train], [r['y'] for r in train])
-        base_train = sum(r['y'] for r in train) / len(train)
+        rec, ts, X, y, peak, lp3 = (np.concatenate([p[c] for p in ps]) for c in range(6))
+        o = np.lexsort((ts, rec))                         # mismo orden que el recorrido por afiliado
+        ts, X, y, peak, lp3 = ts[o], X[o], y[o], peak[o], lp3[o]
+        total = max(total, len(y))
+        uniq = np.unique(ts)
+        cut = uniq[max(1, int(len(uniq) * 0.6))] if len(uniq) > 1 else uniq[0] + 1
+        tr = ts < cut
+        te = ~tr
+        if tr.sum() < 300 or te.sum() < 100:
+            tr, te = np.ones(len(y), bool), np.zeros(len(y), bool)
+        m_val = train_logistic(X[tr], y[tr])
         metrics['horizons'][str(h)] = {
-            'samples': len(rows),
-            'validation': _eval_split(m_val, test, base_train) if test else None,
+            'samples': len(y),
+            'validation': _eval_split(m_val, X[te], y[te], peak[te], lp3[te], float(y[tr].mean())) if te.any() else None,
         }
-        models[str(h)] = train_logistic([r['x'] for r in rows], [r['y'] for r in rows])
+        models[str(h)] = train_logistic(X, y)
     metrics['samples'] = total
     metrics['features'] = FEATURE_NAMES
     metrics['note'] = ('Validación temporal: se entrena con los meses más antiguos y se mide en los más '
@@ -378,12 +521,25 @@ def interp_curve(p1, p3, p6):
     return out
 
 
-def empirical_rank_stats(dp_history, rank_specs, rank_by_id):
+def empirical_rank_stats(dp_history, rank_specs, rank_by_id, groups=None):
     """Tasa mensual real de avance (nuevo pico) por rango objetivo y rareza de requisitos LP3/OV."""
     at_risk = {}
     ups = {}
     latest_lp3 = []
     latest_ov = []
+    if np is not None:
+        top = max(s['order'] for s in rank_specs) + 2
+        ar_n, up_n = np.zeros(top, int), np.zeros(top, int)
+        for _, VP, L3, OV, orders, _ in (groups or history_groups(dp_history, rank_by_id, 2)):
+            prev = np.maximum.accumulate(orders, axis=1)[:, :-1]
+            risk = (VP[:, :-1] >= 50) | (L3[:, :-1] > 0)
+            ar_n += np.bincount(prev[risk] + 1, minlength=top)
+            up_n += np.bincount(prev[risk & (orders[:, 1:] > prev)] + 1, minlength=top)
+            act = VP[:, -1] >= 100
+            latest_lp3 += L3[act, -1].tolist()
+            latest_ov += OV[act, -1].tolist()
+        at_risk, ups = dict(enumerate(ar_n.tolist())), dict(enumerate(up_n.tolist()))
+        dp_history = {}
     for rec in dp_history.values():
         hist = list(reversed(rec.get('history', [])))
         if len(hist) < 2:
@@ -592,6 +748,12 @@ def forecast_affiliate(aff, target_spec, count_legs_fn, cfg, models, structural_
     p25 = first_k(0.25)
     p75 = first_k(0.75)
 
+    return _finish_forecast(reqs, {str(h): round(final[h] * 100, 1) for h in HORIZONS}, median, p25, p75,
+                            act, len(hist_chrono), structural_known)
+
+
+def _finish_forecast(reqs, probability, median, p25, p75, act, n_hist, structural_known):
+    """ETA, cuello de botella, complejidad y confianza a partir de los requisitos y la curva."""
     unmet = [r for r in reqs if not r['met']]
     efforts = [r['monthsNeeded'] for r in unmet]
     if not unmet:
@@ -614,7 +776,6 @@ def forecast_affiliate(aff, target_spec, count_legs_fn, cfg, models, structural_
         bottleneck = None
         cx_overall = 1
 
-    n_hist = len(hist_chrono)
     if structural_known and n_hist >= 6:
         conf = 'alta'
     elif n_hist >= 4:
@@ -625,7 +786,7 @@ def forecast_affiliate(aff, target_spec, count_legs_fn, cfg, models, structural_
         conf = 'baja' if conf == 'media' else ('media' if conf == 'alta' else conf)
 
     return {
-        'probability': {str(h): round(final[h] * 100, 1) for h in HORIZONS},
+        'probability': probability,
         'etaMonths': eta_months,
         'etaSource': eta_source,
         'etaRange': [p25, p75],
@@ -655,3 +816,176 @@ def _eta_label(eta, source):
     if eta >= MAX_K:
         return 'Más de 24 meses'
     return f'En ~{eta} meses' + suf
+
+
+# ───────────────────────── Forecast por lotes (NumPy) ─────────────────────────
+def forecast_batch(jobs, cfg, models):
+    """
+    Igual que forecast_affiliate, para muchos afiliados a la vez. Cada job es un dict:
+      aff, spec (rango objetivo), legs (piernas válidas para ese objetivo), hidden, structural, hist (cronológico),
+      requal (spec o None), peak (orden del pico actual), light (True = solo hace falta `probability`).
+    """
+    N = len(jobs)
+    if not N:
+        return []
+    hold = cfg.get('holdProbability', 0.95)
+    num = lambda key: np.array([float(j['aff'].get(key) or 0) for j in jobs])
+    vp, lp3, ov = num('vp'), num('lp3'), num('ov')
+
+    # Series: hasta 6 meses de historial + el valor actual, alineadas a la derecha
+    seen, rows, idx = {}, [], np.empty(N, int)
+    for n, j in enumerate(jobs):
+        h = j['hist']
+        r = seen.get(id(h))
+        if r is None:
+            r = seen[id(h)] = len(rows)
+            tail = h[-6:]
+            pad = [0.0] * (6 - len(tail))
+            rows.append((pad + [x['vp'] or 0.0 for x in tail], pad + [x['lp3'] or 0.0 for x in tail],
+                         pad + [x['ov'] or 0.0 for x in tail], len(tail)))
+        idx[n] = r
+    tails = [np.column_stack([np.array([r[c] for r in rows], dtype=float).reshape(len(rows), 6)[idx], cur])
+             for c, cur in ((0, vp), (1, lp3), (2, ov))]
+    m = np.array([r[3] for r in rows], int)[idx] + 1
+    vol = _Vol(vp, lp3, ov, *tails, m)
+
+    growth = np.where(lp3 > 0, vol.v3 / np.where(lp3 > 0, lp3, 1.0), 0.0)
+    act = np.clip(0.6 + 0.8 * (vol.ok / vol.n6) + np.clip(growth, -0.2, 0.3), 0.5, 1.6)
+
+    spec_col = lambda key: np.array([j['spec'][key] for j in jobs], dtype=float)
+    rq_lp, rq3, rqo = spec_col('req_lp'), spec_col('req_lvl3_glp'), spec_col('req_org_lp')
+    r_front, r_tot, r_legs = spec_col('req_frontline_enrolled'), spec_col('req_total_enrolled'), spec_col('req_legs_count')
+    known = np.array([bool(j['structural']) for j in jobs])
+    hidden = np.array([bool(j['hidden']) for j in jobs])
+
+    # Requisitos de conteo: (clave, etiqueta, tiene, necesita, tasa, complejidad)
+    cf, ct, cl = cfg.get('frontline_enrolled', {}), cfg.get('total_enrolled', {}), cfg.get('legs', {})
+    legs = np.array([float(j['legs']) for j in jobs])
+    legs = np.where(hidden & (r_legs > 0), np.minimum(legs, r_legs - 1), legs)
+    leg_rate = np.array([_leg_rate(cfg, j['spec']['req_legs_rank']) if j['spec']['req_legs_count'] > 0 else 0.0 for j in jobs])
+    counts = [
+        ('front', num('frontlineEnrolled'), r_front, cf.get('ratePerMonth', 0.45) * act, cf.get('complexity', 3)),
+        ('enrolled', num('enrolled'), r_tot, ct.get('ratePerMonth', 0.6) * act, ct.get('complexity', 3)),
+        ('legs', legs, r_legs, leg_rate * act, cl.get('complexity', 5)),
+        ('hidden', np.zeros(N), np.where(hidden & (r_legs <= 0), 1.0, 0.0), 0.25 * act, 4),
+    ]
+
+    def p_count_all(have, need, rate):
+        """(N, MAX_K+1): P(conteo >= need en cada cierre)."""
+        out = np.ones((N, MAX_K + 1))
+        met = (need > 0) & (have >= need)
+        out[met, 1:] = hold
+        i = np.flatnonzero((need > 0) & (have < need))
+        if len(i):
+            u = np.ceil(need[i] - have[i]).astype(int)[:, None]
+            lam = np.maximum(rate[i], 1e-6)[:, None] * np.arange(MAX_K + 1)
+            term = np.exp(-lam)
+            cdf = term.copy()
+            for j in range(1, int(u.max())):
+                term = term * lam / j
+                cdf += np.where(j < u, term, 0.0)
+            p = np.clip(1.0 - cdf, 0.0, 1.0)
+            p[:, 0] = 0.0
+            out[i] = p
+        return out
+
+    struct = np.ones((N, MAX_K + 1))
+    for _, have, need, rate, _cx in counts:
+        struct *= p_count_all(have, np.where(known, need, 0.0), rate)
+
+    rq = None
+    ri = np.array([n for n, j in enumerate(jobs) if j['requal'] is not None], int)
+    if len(ri):
+        sub = vol.take(ri)
+        q = [np.array([jobs[n]['requal'][key] for n in ri], dtype=float) for key in ('req_lp', 'req_lvl3_glp', 'req_org_lp')]
+        rq = np.ones((N, MAX_K + 1))
+        rq[ri] = np.column_stack([sub.prob(*q, k) for k in range(MAX_K + 1)])
+
+    calibrated = bool(models) and all(h in models for h in ('1', '3', '6'))
+    ks = (0,) if calibrated else range(MAX_K + 1)
+    groups = ((r_front > 1) | (r_tot > 1)).astype(int) + (r_legs > 0)
+    joint = np.column_stack([
+        vol.prob(rq_lp, rq3, rqo, k) * np.where(known, struct[:, k], 0.5 ** groups if k > 0 else 0.0) for k in ks])
+    if rq is not None:
+        joint *= rq[:, :joint.shape[1]]
+    if calibrated:
+        peak = np.array([j['peak'] if j['peak'] is not None else j['spec']['order'] - 1 for j in jobs])
+        p1, p3, p6 = (predict_logistic_np(models[str(h)], vol.features(rq_lp, rq3, rqo, peak, h)) for h in (1, 3, 6))
+        p3 = np.maximum(p3, p1)
+        p6 = np.maximum(p6, p3)
+        h1, h3, h6 = (-np.log(np.maximum(1e-9, 1.0 - np.minimum(p, 0.995))) for p in (p1, p3, p6))
+        final = np.empty((N, MAX_K + 1))
+        final[:, 0] = joint[:, 0]
+        expo = cfg.get('structureExponent', 0.5)
+        for k in range(1, MAX_K + 1):
+            if k <= 3:
+                c = h1 + (h3 - h1) * (k - 1) / 2.0
+            elif k <= 6:
+                c = h3 + (h6 - h3) * (k - 3) / 3.0
+            else:
+                c = h6 + (h6 - h3) / 3.0 * (k - 6)
+            f = np.minimum(0.99, 1.0 - np.exp(-c)) * struct[:, k] ** expo
+            if rq is not None:
+                f = f * rq[:, k] ** expo
+            final[:, k] = np.clip(f, 0.0, 0.99)
+    else:
+        final = np.minimum(0.99, joint)
+    final = np.maximum.accumulate(final, axis=1)
+
+    def first_k(thr):
+        hit = final >= thr
+        return np.where(hit.any(1), hit.argmax(1), -1).tolist()
+
+    medians, p25s, p75s = first_k(0.5), first_k(0.25), first_k(0.75)
+    probs = (final[:, list(HORIZONS)] * 100).tolist()
+    act_l, v3_l, vo_l = act.tolist(), vol.v3.tolist(), vol.vo.tolist()
+    vp_l, lp3_l, ov_l = vp.tolist(), lp3.tolist(), ov.tolist()
+    counts_l = [(key, have.tolist(), rate.tolist(), cx) for key, have, _need, rate, cx in counts]
+    hkeys = [str(h) for h in HORIZONS]
+    none = lambda k: None if k < 0 else k
+
+    out = []
+    for n, j in enumerate(jobs):
+        prob = {h: round(p, 1) for h, p in zip(hkeys, probs[n])}
+        if j.get('light'):
+            out.append({'probability': prob})
+            continue
+        spec, reqs = j['spec'], []
+
+        def add(key, label, current, required, months, cx, unit):
+            met = current >= required
+            reqs.append({
+                'key': key, 'label': label, 'current': round(current, 1), 'required': required,
+                'gap': 0 if met else round(required - current, 1), 'met': met, 'unit': unit,
+                'monthsNeeded': None if met or months is None else round(months, 1),
+                'complexity': 1 if met else cx,
+            })
+
+        if spec['req_lp'] > 0:
+            add('vp', 'VP personal', vp_l[n], spec['req_lp'], 0.5, 1, 'LP')
+        for key, label, cur, req, v in (('lp3', 'LP 3 niveles', lp3_l[n], spec['req_lvl3_glp'], v3_l[n]),
+                                        ('ov', 'OV organizacional', ov_l[n], spec['req_org_lp'], vo_l[n])):
+            if req > 0:
+                months = (req - cur) / v if cur < req and v > 0 else None
+                add(key, label, cur, req, months, _complexity_from_months(months), 'LP')
+        if j['structural']:
+            hid = bool(j['hidden'])
+            for key, have, rate, cx in counts_l:
+                if key == 'front':
+                    need, label = spec['req_frontline_enrolled'], cf.get('label', 'Inscritos frontales')
+                elif key == 'enrolled':
+                    need, label = spec['req_total_enrolled'], ct.get('label', 'Inscritos totales')
+                elif key == 'legs':
+                    need = spec['req_legs_count']
+                    label = (f"Piernas independientes {RANK_ES.get(spec['req_legs_rank'], spec['req_legs_rank'])}"
+                             + (' (no verificadas)' if hid else ''))
+                else:
+                    need = 1 if hid and spec['req_legs_count'] <= 0 else 0
+                    label = 'Requisito no visible en el reporte (confirmar)'
+                if need > 0:
+                    add(key, label, have[n], need, (need - have[n]) / max(rate[n], 1e-6), cx, 'u')
+
+        n_hist = len(j['hist'])
+        out.append(_finish_forecast(reqs, prob, none(medians[n]), none(p25s[n]), none(p75s[n]),
+                                    act_l[n], n_hist, bool(j['structural'])))
+    return out

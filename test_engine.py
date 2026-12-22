@@ -1148,5 +1148,291 @@ class MultiCountryTests(unittest.TestCase):
             storage.set_database(None)
 
 
+NODE_PREP = r"""
+const fs = require('fs'), vm = require('vm'), path = require('path');
+const [, , base, out, maxRows, maxBytes, ...files] = process.argv;
+const Papa = require(path.join(base, 'js/vendor/papaparse.min.js'));
+const ctx = { Papa, Blob, Response, CompressionStream, DecompressionStream, TextDecoder, Uint8Array, BigInt };
+vm.createContext(ctx);
+vm.runInContext(fs.readFileSync(path.join(base, 'js/csvworker.js'), 'utf8'), ctx);
+(async () => {
+  const parts = {}, meta = {};
+  for (const p of files) {
+    const b = fs.readFileSync(p), name = path.basename(p);
+    const text = await ctx.readText({ arrayBuffer: async () => b.buffer.slice(b.byteOffset, b.byteOffset + b.length) });
+    const kind = ctx.classify(name, text);
+    parts[kind] = kind === 'target' ? ctx.cleanTarget(text) : ctx.cleanPerformance(text);
+    meta[kind] = { name, size: b.length };
+  }
+  const batches = await ctx.makeBatches(parts, meta, +maxRows, +maxBytes);
+  batches.forEach((g, i) => fs.writeFileSync(path.join(out, i + '.gz'), Buffer.from(g)));
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+
+
+def random_people(n, seed=3):
+    import random
+    R = random.Random(seed)
+    names = ['Associate', 'Builder', 'Builder Elite', 'Diamond', 'Diamond Elite', 'Presidential', 'Bronze', 'Affiliate']
+    out = []
+    for i in range(n):
+        q = R.randrange(len(names) - 1)
+        vol = lambda top: [round(R.uniform(0, top), 2) if R.random() < .7 else 0 for _ in range(12)]
+        vp = [R.choice([0, 60, 100, 104.5, 130, 250]) for _ in range(12)]
+        out.append({'id': str(1000 + i), 'name': f'Peña Ñandú {i}', 'high': names[q], 'rank': names[max(0, q - R.randrange(3))],
+                    'vp': vp, 'lp3': vol(6000 * (q + 1) / 3), 'ov': vol(40000 * (q + 1) / 3),
+                    'par': [names[max(0, q - R.randrange(3))] for _ in range(12)],
+                    'front': R.randrange(8), 'tot': R.randrange(14), 'be': R.randrange(4)})
+    return out
+
+
+def write_reports(d, people, n_target):
+    tp, dp = os.path.join(d, 'Target Report.csv'), os.path.join(d, 'Distributor Performance.csv')
+    write_target(tp, [dict(p, vp=p['vp'][0], lp3=p['lp3'][0] * 1.1, ov=p['ov'][0] * 1.1) for p in people[:n_target]])
+    write_dp(dp, people)
+    return tp, dp
+
+
+class VectorizedTests(unittest.TestCase):
+    """Los cálculos por lotes (NumPy) deben dar lo mismo que las fórmulas escalares."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        tp, dp = write_reports(self.tmp.name, random_people(700), 400)
+        self.month, self.target = processor.process_target_report(tp)
+        self.months, self.hist = processor.process_distributor_performance(dp)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_forecast_batch_equals_scalar(self):
+        import copy
+        cfg = predictor.load_config()
+        models = predictor.run_backtest(self.hist, processor.RANK_BY_ID, processor.RANK_BY_ORDER)['models']
+        self.assertEqual(set(models), {'1', '3', '6'})
+        for curve in (models, {}):
+            for structural in (True, False):
+                def build():
+                    items = []
+                    for a in copy.deepcopy(self.target):
+                        rec = self.hist[a['id']]
+                        processor.assign_current_rank(a, rec['highestRank'])
+                        a['inTargetReport'] = structural
+                        items.append((a, processor.evaluate_affiliate_advancement(a), rec['history'][::-1], structural, False))
+                    return items
+                fast, slow = build(), build()
+                processor.attach_forecasts(fast, cfg, curve)
+                np_, predictor.np = predictor.np, None
+                try:
+                    processor.attach_forecasts(slow, cfg, curve)
+                finally:
+                    predictor.np = np_
+                self.assertEqual([x[0] for x in fast], [x[0] for x in slow])
+                self.assertEqual([x[1] for x in fast], [x[1] for x in slow])
+
+    def test_churn_batch_equals_scalar(self):
+        model = churn.run_churn_backtest(self.hist, processor.RANK_BY_ID)['model']
+        items = [(r, processor.RANK_BY_ID[r['highestRank']]['order']) for r in self.hist.values()]
+        slow = [churn.predict_churn(model, *it) for it in items]
+        self.assertEqual(churn.predict_churn_batch(model, items), slow)
+        self.assertTrue(any(slow))
+
+    def test_empirical_stats_equal_scalar(self):
+        fast = predictor.empirical_rank_stats(self.hist, processor.RANK_SPECS, processor.RANK_BY_ID)
+        np_, predictor.np = predictor.np, None
+        try:
+            slow = predictor.empirical_rank_stats(self.hist, processor.RANK_SPECS, processor.RANK_BY_ID)
+        finally:
+            predictor.np = np_
+        self.assertEqual(fast, slow)
+
+
+class DirectImportTests(unittest.TestCase):
+    """Reportes limpiados por js/csvworker.js y enviados en gzip a /api/import/direct."""
+
+    def setUp(self):
+        import shutil
+        import mongomock
+        import storage
+        import countries
+        if not shutil.which('node'):
+            self.skipTest('node no está instalado')
+        self.storage = storage
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = self.tmp.name
+        self._env = {k: os.environ.get(k) for k in ('FOURLIFE_DATA_DIR', 'VERCEL', 'FOURLIFE_AUTH')}
+        self._orig = (processor.OUTPUT_FILE, snapshots.SNAP_DIR, processor.MODEL_CACHE_PATH)
+        import server
+        self.server = server
+        self._srv = (server.DATA_DIR, server.UPLOADS_DIR, server.DATASET_FILE)
+        os.environ.update(FOURLIFE_DATA_DIR=self.d, FOURLIFE_AUTH='off')
+        server.DATA_DIR, server.UPLOADS_DIR = self.d, os.path.join(self.d, 'uploads')
+        server.DATASET_FILE = processor.OUTPUT_FILE = os.path.join(self.d, 'dataset.json')
+        snapshots.SNAP_DIR = os.path.join(self.d, 'snapshots')
+        processor.MODEL_CACHE_PATH = os.path.join(self.d, 'models.json')
+        countries.set_current('CO')
+        storage.set_database(mongomock.MongoClient().db)
+
+    def tearDown(self):
+        self.storage.set_database(None)
+        processor.OUTPUT_FILE, snapshots.SNAP_DIR, processor.MODEL_CACHE_PATH = self._orig
+        self.server.DATA_DIR, self.server.UPLOADS_DIR, self.server.DATASET_FILE = self._srv
+        for k, v in self._env.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+        self.tmp.cleanup()
+
+    def batches(self, *files, max_rows=40000, max_bytes=3500000):
+        import subprocess
+        out = tempfile.mkdtemp(dir=self.d)
+        js = os.path.join(out, 'prep.js')
+        with open(js, 'w', encoding='utf-8') as f:
+            f.write(NODE_PREP)
+        base = os.path.dirname(os.path.abspath(processor.__file__))
+        subprocess.run(['node', js, base, out, str(max_rows), str(max_bytes), *files], check=True)
+        res = []
+        for i in range(len(os.listdir(out)) - 1):
+            with open(os.path.join(out, f'{i}.gz'), 'rb') as f:
+                res.append(f.read())
+        return res
+
+    def quiet(self, fn, *a, **kw):
+        import contextlib
+        import io
+        with contextlib.redirect_stdout(io.StringIO()):
+            return fn(*a, **kw)
+
+    def assert_same_as_python(self, tp, dp, **kw):
+        data = [self.server._decode_batch(b) for b in self.batches(tp, dp, **kw)]
+        py_t, py_d = processor.process_target_report(tp), processor.process_distributor_performance(dp)
+        stats = json_copy(processor.PARSE_STATS)
+        self.assertEqual(processor.target_from_clean([x['target'] for x in data if x.get('target')]), py_t)
+        self.assertEqual(processor.dp_from_clean([x['dp'] for x in data if x.get('dp')]), py_d)
+        self.assertEqual(processor.PARSE_STATS, stats)
+        return len(data)
+
+    def test_browser_cleaning_equals_python_parser(self):
+        tp, dp = write_reports(self.d, random_people(300), 120)
+        self.assertEqual(self.assert_same_as_python(tp, dp), 1)
+        self.assertGreater(self.assert_same_as_python(tp, dp, max_rows=50, max_bytes=9000), 5)   # lotes
+
+    def test_browser_cleaning_dirty_csv(self):
+        head = ['Print', 'DistId', 'EnglishName', 'Name', 'RankDescription', 'HighRankDescription', 'LP', 'Lvl3GLP', 'OrgLP',
+                'TotalEnrolled', 'FrontLineEnrolled', 'DiamLegs', 'BillState', 'LastUpdated', 'MobilePhone']
+        rows = [['Reporte', 'generado'], [], head,
+                ['', '77.0', '', 'Solo Nombre', 'diamante élite', 'Oro', '1,234.56', '1.234,56', ' 12,5 ', '3.0', '2', '1', 'BOG', '', '+57 1'],
+                ['', '5E3', 'Núñez, "Pepe"', '', 'x', '', 'abc', '-5', 'nan', '', '', '', '', '46022', ''],
+                ['', '', 'Sin Id', '', '', '', '1', '1', '1', '1', '1', '', '', '', ''],
+                ['', '0', 'Cero', '', '', '', '1', '1', '1', '1', '1', '', '', '', ''],
+                ['', 'AB9', '', '', '', '', '1', '1', '1', '1', '1', '', '', '', ''],
+                [''] * 15, ['Total', '3']]
+        tp = os.path.join(self.d, 'Target.csv')
+        with open(tp, 'w', encoding='cp1252', newline='') as f:
+            csv.writer(f).writerows(rows)
+        people = random_people(5)
+        people[3]['id'] = people[1]['id']                                        # duplicado: gana el último
+        people[4]['id'] = ''
+        people[2]['vp'] = people[2]['lp3'] = people[2]['ov'] = [''] * 12           # sin volumen
+        dp = os.path.join(self.d, 'Distributor Performance.csv')
+        write_dp(dp, people)
+        self.assert_same_as_python(tp, dp)
+        self.assertEqual(processor.PARSE_STATS['dp']['duplicates'], 1)
+
+    def post(self, port, path, body):
+        import json
+        import urllib.error
+        import urllib.request
+        try:
+            with urllib.request.urlopen(urllib.request.Request(f'http://127.0.0.1:{port}{path}', data=body, method='POST')) as r:
+                return r.status, json.load(r)
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, json.load(e)
+
+    def test_http_batches_models_and_multipart(self):
+        import http.server
+        import json
+        import threading
+        import urllib.request
+        tp, dp = write_reports(self.d, random_people(900), 300)
+        base = self.quiet(processor.run_integration, tp, dp)                      # carga local de siempre: entrena
+        self.assertTrue(base['forecastModel']['models'])
+        self.assertTrue(self.storage.models_get('CO')['churn_res']['model'])     # coeficientes en MongoDB
+        os.environ['VERCEL'] = '1'
+        orig_bt = predictor.run_backtest
+        predictor.run_backtest = lambda *a, **k: self.fail('la nube no debe reentrenar por defecto')
+        srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), self.server.IntelligenceHubHandler)
+        self.server.IntelligenceHubHandler.log_message, log = lambda *a: None, self.server.IntelligenceHubHandler.log_message
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        port = srv.server_address[1]
+        try:
+            bs = self.batches(tp, dp, max_rows=400, max_bytes=40000)
+            self.assertGreater(len(bs), 2)
+            url = lambda i, uid: f'/api/import/direct?upload_id={uid}&batch_index={i}&total_batches={len(bs)}'
+            st, r = self.quiet(self.post, port, url(len(bs) - 1, 'incompleta-1'), bs[-1])
+            self.assertEqual((st, r['error']), (409, 'missing_batches'))
+            for i, b in enumerate(bs):
+                st, r = self.quiet(self.post, port, url(i, 'carga-0001'), b)
+                self.assertEqual(st, 200, r)
+                self.assertEqual(bool(r.get('partial')), i < len(bs) - 1)
+            self.assertEqual(r['activeMonth'], '2026-11')
+            self.assertEqual(self.storage.db().blobs.count_documents({'blob': 'batch:carga-0001'}), 0)
+            gz = self.storage.dataset_gz()
+            import gzip
+            got = processor.hydrate_dataset(json.loads(gzip.decompress(gz)))
+            want = processor.hydrate_dataset(processor.pack_dataset(base))
+            self.assertEqual(got['affiliates'], json_copy(want['affiliates']))
+            self.assertEqual(got['stats'], want['stats'])
+            self.assertIsNotNone(self.storage.db().snapshots.find_one({'_id': '2026-11'}))
+
+            one = self.batches(tp)                                                # solo Target: reutiliza el Performance
+            st, r = self.quiet(self.post, port, '/api/import/direct', one[0])
+            self.assertEqual((st, r.get('kind')), (200, 'full'), r)
+
+            for bad in (b'no es gzip', gzip.compress(b'{"v":1,"target":{"rows":[[1]]}}'), gzip.compress(b'[]'), one[0][:-20]):
+                self.assertEqual(self.quiet(self.post, port, '/api/import/direct', bad)[0], 400)
+
+            # Dataset mayor al límite de respuesta de Vercel: se anuncia y se baja por partes
+            self.storage.db().meta.update_one({'_id': 'dataset'}, {'$set': {'gzBytes': 5_000_000}})
+            get = lambda p: urllib.request.urlopen(f'http://127.0.0.1:{port}{p}').read()
+            info = json.loads(get('/data/dataset.json?parts=1'))
+            self.assertTrue(info['multipart'])
+            raw = b''.join(get(f'/data/dataset.json?part={i}&version={info["version"]}') for i in range(info['parts']))
+            self.assertEqual(raw, self.storage.dataset_gz())
+
+            predictor.run_backtest = orig_bt
+            st, r = self.quiet(self.post, port, '/api/models/retrain', b'')
+            self.assertEqual(st, 200, r)
+        finally:
+            predictor.run_backtest = orig_bt
+            self.server.IntelligenceHubHandler.log_message = log
+            srv.shutdown()
+            srv.server_close()
+
+    def test_imported_dataset_brings_its_models(self):
+        import json
+        tp, dp = write_reports(self.d, random_people(900), 300)
+        packed = processor.pack_dataset(self.quiet(processor.run_integration, tp, dp))
+        self.storage.db().models.delete_many({})
+        self.server._import_dataset('dataset_CO_2026-12-21.json', json.dumps(packed).encode('utf-8'))
+        self.assertEqual(self.storage.models_get('CO')['calib_curve'], packed['forecastModel']['models'])
+
+    def test_country_is_not_queried_per_affiliate(self):
+        import countries
+        tp, dp = write_reports(self.d, random_people(600), 100)
+        calls, orig = [0], countries.list_countries
+        countries.list_countries = lambda: calls.__setitem__(0, calls[0] + 1) or orig()
+        try:
+            self.quiet(processor.run_integration, tp, dp)
+        finally:
+            countries.list_countries = orig
+        self.assertLess(calls[0], 10)
+
+
+def json_copy(x):
+    import json
+    return json.loads(json.dumps(x))
+
+
 if __name__ == '__main__':
     unittest.main()

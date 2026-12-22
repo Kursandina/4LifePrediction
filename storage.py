@@ -9,6 +9,7 @@ Qué se guarda en MongoDB:
   · blobs      — el dataset procesado (comprimido y troceado, un documento admite 16 MB) y los reportes subidos por partes.
   · snapshots  — pronósticos mensuales para medir la precisión real.
   · meta       — datos del dataset vigente.
+  · models     — coeficientes entrenados de los modelos de cada país (la nube solo hace inferencia con ellos).
 
 Variables de entorno:
   MONGODB_URI       Cadena de conexión de Atlas (mongodb+srv://...). "mongomock://" usa una base falsa en memoria (solo pruebas).
@@ -207,13 +208,24 @@ def dp_cache_gz(country=None):
     return _blob_get(_k(country, f'dp_cache:{m["version"]}'), m['chunks'])
 
 
+# ───────────── Modelos entrenados ─────────────
+def models_put(country_code, rec):
+    db().models.replace_one({'_id': country_code}, {'data': json.dumps(rec, ensure_ascii=False, separators=(',', ':')),
+                                                    'trainedAt': rec.get('trainedAt')}, upsert=True)
+
+
+def models_get(country_code):
+    d = db().models.find_one({'_id': country_code})
+    return json.loads(d['data']) if d else None
+
+
 # ───────────── Snapshots mensuales ─────────────
 def snapshots_down(directory, country=None):
     """Copia los snapshots guardados del país a una carpeta local para que snapshots.py los lea."""
     os.makedirs(directory, exist_ok=True)
     cc = _cc(country)
     n = 0
-    for d in db().snapshots.find():
+    for d in db().snapshots.find({'_id': {'$regex': f'^{cc}:' if cc else '^[^:]+$'}}):
         sid = str(d['_id'])
         if cc:
             if not sid.startswith(cc + ':'):
@@ -227,10 +239,12 @@ def snapshots_down(directory, country=None):
     return n
 
 
-def snapshots_up(directory, country=None):
+def snapshots_up(directory, country=None, changed=None):
+    """Sube los snapshots de la carpeta. Con `changed` (nombres sin .json) no reenvía los demás que ya estén en la base."""
     n = 0
+    have = {str(d['_id']) for d in db().snapshots.find({}, {'_id': 1})} if changed is not None else set()
     for fn in os.listdir(directory) if os.path.isdir(directory) else []:
-        if fn.endswith('.json'):
+        if fn.endswith('.json') and (changed is None or fn[:-5] in changed or _k(country, fn[:-5]) not in have):
             with open(os.path.join(directory, fn), 'r', encoding='utf-8') as f:
                 db().snapshots.replace_one({'_id': _k(country, fn[:-5])}, {'data': f.read()}, upsert=True)
             n += 1
@@ -312,11 +326,45 @@ def upload_delete(name, country=None):
     db().uploads.delete_many({'_id': uid})
 
 
-def uploads_clear(country=None, keep_names=()):
+# ───────────── Lotes de reportes limpios (js/csvworker.js) ─────────────
+def batch_put(upload_id, idx, total, data, country=None):
+    """Guarda un lote y devuelve cuántos distintos han llegado. Los de cargas abandonadas (más de 1 hora) se borran."""
+    pre = _k(country, 'batch')
+    if idx == 0:
+        db().blobs.delete_many({'batchOf': pre, 't': {'$lt': time.time() - 3600}})
+    db().blobs.replace_one({'_id': f'{pre}:{upload_id}:{idx}'},
+                           {'blob': f'{pre}:{upload_id}', 'batchOf': pre, 'i': idx, 'total': total, 't': time.time(), 'data': data}, upsert=True)
+    return db().blobs.count_documents({'blob': f'{pre}:{upload_id}'})
+
+
+def batch_get_all(upload_id, total, country=None):
+    return [_blob_get_one(f'{_k(country, "batch")}:{upload_id}:{i}') for i in range(total)]
+
+
+def batch_clear(upload_id, country=None):
+    _blob_delete(f'{_k(country, "batch")}:{upload_id}')
+
+
+def _blob_get_one(_id):
+    d = db().blobs.find_one({'_id': _id})
+    if d is None:
+        raise IOError(f'Falta el trozo {_id}')
+    return bytes(d['data'])
+
+
+def dataset_part(i, version, country=None):
+    """Trozo i del dataset vigente (gzip). None si la versión ya cambió."""
+    m = dataset_meta(country)
+    if not m or m['version'] != version or not 0 <= i < m['chunks']:
+        return None
+    return _blob_get_one(_k(country, f'dataset:{version}:{i}'))
+
+
+def uploads_clear(country=None, keep_names=(), kind=None):
     """Borra los reportes subidos del país, salvo los nombres en keep_names (p. ej. el Distributor Performance
     vigente, que solo se sube una vez al mes y se reutiliza al procesar cada Target Report)."""
     for d in list(_uploads_of(country)):
-        if (d.get('name') or d['_id']) in keep_names:
+        if (d.get('name') or d['_id']) in keep_names or (kind and d.get('kind') != kind):
             continue
         _blob_delete(f'upload:{d["_id"]}')
         db().uploads.delete_many({'_id': d['_id']})

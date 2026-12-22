@@ -589,6 +589,16 @@ async function _idbDelete(key) {
   });
 }
 
+// Dataset grande en la nube: se baja en trozos (Vercel no responde más de 4,5 MB por petición) y se une aquí
+async function _fetchDatasetParts(info) {
+  const parts = await Promise.all(Array.from({ length: info.parts }, async (_, i) => {
+    const r = await fetch(`/data/dataset.json?part=${i}&version=${encodeURIComponent(info.version)}`);
+    if (!r.ok) throw new Error(`Parte ${i + 1} de ${info.parts} del dataset: HTTP ${r.status}`);
+    return r.arrayBuffer();
+  }));
+  return new Response(new Blob(parts).stream().pipeThrough(new DecompressionStream('gzip'))).json();
+}
+
 // Worker de búsqueda en segundo plano (pre-indexa 57k+ afiliados sin bloquear el hilo principal)
 let _searchWorker = null;
 function _syncSearchWorker(list, version) {
@@ -791,14 +801,15 @@ class DataStore {
     }
 
     try {
-      const resp = await fetch('/data/dataset.json');
+      const resp = await fetch('/data/dataset.json?parts=1');
       if (resp.status === 401 || resp.status === 403) return false;
       if (!resp.ok) {
         const cached = !forceRefresh ? await _idbGet(cacheKey) : null;
         if (cached) { this._loadedFromIdb = true; return this.applyServerPayload(cached); }
         return false;
       }
-      const data = await resp.json();
+      let data = await resp.json();
+      if (data && data.multipart) data = await _fetchDatasetParts(data);
       this._loadedFromIdb = false;
       _idbPut(cacheKey, data);
       return this.applyServerPayload(data);

@@ -12,6 +12,8 @@ Implementa las reglas oficiales de calificación 4Life Colombia:
 import os
 import sys
 import csv
+import functools
+import gc
 import gzip
 import hashlib
 import io
@@ -342,9 +344,10 @@ def clean_num(val):
         else:
             s = s.replace(',', '.')
     try:
-        return float(s)
+        f = float(s)
     except ValueError:
         return 0.0
+    return f if f - f == 0 else 0.0          # 'nan'/'inf' no son números válidos (ni JSON válido)
 
 def clean_id(val):
     if val is None or val == '':
@@ -398,7 +401,7 @@ def count_legs_for_rank(legs_by_rank, required_leg_rank):
     start = order_keys.index(required_leg_rank)
     return sum(legs_by_rank.get(k, 0) for k in order_keys[start:])
 
-def _eval_single_target(aff, target_spec, current_rk, base_order):
+def _eval_single_target(aff, target_spec, current_rk, base_order, has_legs=True):
     """Evalúa requisitos oficiales de un rango objetivo específico para un afiliado."""
     req_lp = target_spec['req_lp']
     req_tot = target_spec['req_total_enrolled']
@@ -415,7 +418,7 @@ def _eval_single_target(aff, target_spec, current_rk, base_order):
     ov = aff.get('ov', 0.0)
     legs_by_rank = aff.get('legsByRank', {})
     # Una pierna independiente nace en un afiliado de la línea frontal: no puede haber más piernas que frontales.
-    qualified_legs = min(count_legs_for_rank(legs_by_rank, req_leg_rk), front) if req_legs > 0 else 0
+    qualified_legs = min(count_legs_for_rank(legs_by_rank, req_leg_rk), front) if req_legs > 0 and has_legs else 0
 
     f_vp = min(vp / req_lp, 1.0) if req_lp > 0 else 1.0
     f_tot = min(tot / req_tot, 1.0) if req_tot > 0 else 1.0
@@ -440,18 +443,8 @@ def _eval_single_target(aff, target_spec, current_rk, base_order):
     met_count = sum(1 for f in factors_list if f >= 1.0)
     total_reqs = len(factors_list)
 
-    missing = []
-    if f_vp < 1.0: missing.append(f"Faltan {int(req_lp - vp)} LP personales (VP)")
-    if f_front < 1.0: missing.append(f"Faltan {int(req_front - front)} inscritos frontales")
-    if f_tot < 1.0: missing.append(f"Faltan {int(req_tot - tot)} inscritos totales")
-    if f_glp < 1.0: missing.append(f"Faltan {int(req_glp - glp):,} LP en 3 niveles".replace(',', '.'))
-    if f_legs < 1.0: missing.append(f"Faltan {int(req_legs - qualified_legs)} piernas de {RANK_BY_ID.get(req_leg_rk, {}).get('name_es', req_leg_rk)}")
-    if f_ov < 1.0: missing.append(f"Faltan {int(req_ov - ov):,} OV organizacional".replace(',', '.'))
-
     # Oro requiere haber alcanzado Plata Élite antes
     prior_gold_blocked = (target_spec['id'] == 'gold' and base_order < 11 and current_rk['order'] < 12)
-    if prior_gold_blocked:
-        missing.append("Requiere haber alcanzado Plata Élite antes de Oro")
 
     volume_met = (f_vp >= 1.0) and (f_glp >= 1.0) and (f_ov >= 1.0)
     legs_met = (req_legs == 0) or (f_legs >= 1.0)
@@ -464,8 +457,22 @@ def _eval_single_target(aff, target_spec, current_rk, base_order):
         hidden_gap = True
         is_ready = False
         overall_progress = min(overall_progress, 99.0)
-        missing.append('Cumple en papel, pero el reporte en tiempo real aún no lo sube de rango: '
-                       'revisar piernas independientes en la línea frontal y el volumen sin compresión')
+
+    def missing():
+        """Textos de lo que falta: se arman solo para los rangos que se muestran."""
+        out = []
+        if f_vp < 1.0: out.append(f"Faltan {int(req_lp - vp)} LP personales (VP)")
+        if f_front < 1.0: out.append(f"Faltan {int(req_front - front)} inscritos frontales")
+        if f_tot < 1.0: out.append(f"Faltan {int(req_tot - tot)} inscritos totales")
+        if f_glp < 1.0: out.append(f"Faltan {int(req_glp - glp):,} LP en 3 niveles".replace(',', '.'))
+        if f_legs < 1.0: out.append(f"Faltan {int(req_legs - qualified_legs)} piernas de {RANK_BY_ID.get(req_leg_rk, {}).get('name_es', req_leg_rk)}")
+        if f_ov < 1.0: out.append(f"Faltan {int(req_ov - ov):,} OV organizacional".replace(',', '.'))
+        if prior_gold_blocked:
+            out.append("Requiere haber alcanzado Plata Élite antes de Oro")
+        if hidden_gap:
+            out.append('Cumple en papel, pero el reporte en tiempo real aún no lo sube de rango: '
+                           'revisar piernas independientes en la línea frontal y el volumen sin compresión')
+        return out
 
     return {
         'spec': target_spec,
@@ -536,12 +543,17 @@ def evaluate_affiliate_advancement(aff):
     # Si está completamente en cero, solo evaluar el inmediato superior para mantener el archivo liviano
     has_activity = (vp > 0 or glp > 0 or tot > 0 or aff.get('ov', 0.0) > 0 or current_rk['order'] > base_order)
     max_scan = 15 if has_activity else next_order
+    has_legs = any(aff.get('legsByRank', {}).values())
 
     for o in range(next_order, max_scan + 1):
         spec_o = RANK_BY_ORDER.get(o)
         if not spec_o:
             break
-        ev_o = _eval_single_target(aff, spec_o, current_rk, base_order)
+        # Sin rango en tiempo real ni volumen completo no puede ser el objetivo: se evalúa después solo si hace falta
+        if o > next_order and current_rk['order'] < o and not (
+                vp >= spec_o['req_lp'] and glp >= spec_o['req_lvl3_glp'] and aff.get('ov', 0.0) >= spec_o['req_org_lp']):
+            continue
+        ev_o = _eval_single_target(aff, spec_o, current_rk, base_order, has_legs)
         evals_by_order[o] = ev_o
 
         if o > next_order and not ev_o['priorGoldBlocked']:
@@ -568,11 +580,15 @@ def evaluate_affiliate_advancement(aff):
     target_spec = chosen['spec']
     ranks_ahead = target_spec['order'] - base_order
     overall_progress = chosen['progress']
-    missing = list(chosen['missing'])
+    missing = chosen['missing']()
 
     # Construir escalera de rangos alcanzables cuando hay opciones más allá del +1 o salto múltiple
     multi_targets = []
     if has_activity:
+        # Los rangos por progreso (>= 55%) solo se muestran hasta 2 por encima del objetivo
+        for o in range(next_order + 1, min(max_scan, primary_order + 2) + 1):
+            if o not in evals_by_order:
+                evals_by_order[o] = _eval_single_target(aff, RANK_BY_ORDER[o], current_rk, base_order, has_legs)
         for o in sorted(evals_by_order.keys()):
             ev_o = evals_by_order[o]
             sp = ev_o['spec']
@@ -598,7 +614,7 @@ def evaluate_affiliate_advancement(aff):
                     'volumeMet': ev_o['volumeMet'],
                     'metCount': ev_o['metCount'],
                     'totalReqs': ev_o['totalReqs'],
-                    'missingRequirements': ev_o['missing'],
+                    'missingRequirements': ev_o['missing'](),
                 })
         # Solo conservar la escalera si aporta información multi-rango (2+ opciones)
         if len(multi_targets) <= 1:
@@ -791,6 +807,7 @@ def _detect_text_encoding(path, is_gz=False):
 def process_target_report(file_path):
     ext, is_gz = _split_ext_gz(file_path)
     rows = []
+    default_country = _country_name()       # una sola vez: con MongoDB cada llamada es una consulta a la base
 
     if ext == '.csv':
         _enc = _detect_text_encoding(file_path, is_gz)
@@ -879,7 +896,7 @@ def process_target_report(file_path):
             'id': dist_id,
             'name': name,
             'department': str(get_val(r, 'BillState') or '').strip(),
-            'country': str(get_val(r, 'BillCountry') or _country_name()).strip(),
+            'country': str(get_val(r, 'BillCountry') or default_country).strip(),
             'phone': str(get_val(r, 'MobilePhone') or '').strip(),
             'rankId': clean_rank(get_val(r, 'RankDescription')),
             'lastPaidRank': clean_rank(get_val(r, 'LastPARDescription')),
@@ -1041,6 +1058,99 @@ def process_distributor_performance(file_path):
     return months, affiliates_history
 
 
+# ───────────── Reportes ya limpios enviados por el navegador (js/csvworker.js) ─────────────
+# Filas como listas (sin repetir claves) y textos repetidos (rangos, fechas, matriculadores) en tablas. Los rangos y
+# fechas llegan como texto original y se normalizan aquí, para que la regla exista en un solo lugar.
+TARGET_LEG_KEYS = ('builder_elite', 'diamond', 'diamond_elite', 'presidential', 'bronze', 'bronze_elite', 'silver',
+                   'silver_elite', 'gold', 'gold_elite', 'platinum', 'platinum_elite')
+TARGET_ROW_LEN = 15
+DP_ROW_LEN = 11
+
+
+def _clean_rows(part, width, what):
+    rows = part.get('rows')
+    if not isinstance(rows, list) or any(not isinstance(r, list) or len(r) != width for r in rows):
+        raise ValueError(f'Los datos de {what} llegaron incompletos o con un formato inesperado. Recarga la página y reintenta.')
+    return rows
+
+
+def target_from_clean(parts):
+    """[parte, ...] del navegador -> (mes, afiliados), igual que process_target_report."""
+    affiliates, month_key, default_country = [], None, _country_name()
+    t_rows = t_skip = 0
+    for part in parts:
+        ranks = [clean_rank(x) for x in part['ranks']]
+        for d in part.get('lastUpdated') or []:
+            month_key = month_key or clean_date_str(d)
+        t_rows += int(part['stats']['rows'])
+        t_skip += int(part['stats']['skipped'])
+        for (aid, name, dept, country, phone, rk, paid, high, vp, lp3, ov, tot, front, legs, lvl) in \
+                _clean_rows(part, TARGET_ROW_LEN, 'Target Report'):
+            lv = [float(x) for x in legs] if legs else [0.0] * len(TARGET_LEG_KEYS)
+            affiliates.append({
+                'id': str(aid), 'name': str(name), 'department': str(dept), 'country': str(country) or default_country,
+                'phone': str(phone), 'rankId': ranks[rk], 'lastPaidRank': ranks[paid], 'highestRank': ranks[high],
+                'vp': float(vp), 'lp3': float(lp3), 'ov': float(ov),
+                'enrolled': int(tot), 'frontlineEnrolled': int(front),
+                'qualifiedLegs': int(sum(lv[1:])), 'legsByRank': dict(zip(TARGET_LEG_KEYS, lv)),
+                'orgLevel': int(lvl), 'active': True,
+            })
+    if not month_key:
+        month_key = datetime.now().strftime('%Y-%m')
+    PARSE_STATS['target'] = {'rows': t_rows, 'skipped': t_skip, 'loaded': len(affiliates)}
+    return month_key, affiliates
+
+
+def dp_from_clean(parts):
+    """[parte, ...] del navegador -> (meses, historial), igual que process_distributor_performance."""
+    out, months = {}, None
+    d_rows = d_skip = d_dup = 0
+    zeros = [0.0] * 12
+    for part in parts:
+        if len(part.get('months') or []) != 12:
+            raise ValueError('El Distributor Performance llegó sin sus 12 meses. Recarga la página y reintenta.')
+        labels = [clean_date_str(x) or f'mes_{i + 1}' for i, x in enumerate(part['months'])]
+        if months is not None and labels != months:
+            raise ValueError('Los lotes del Distributor Performance no son del mismo archivo. Vuelve a subirlo.')
+        months = labels
+        ranks = [clean_rank(x) for x in part['ranks']]
+        dates = [clean_date_str(x) for x in part['dates']]
+        people = [(p[0] or None, p[1]) for p in part['people']]
+        # Meses sin volumen: se comparte el mismo dict (nadie los modifica) para ahorrar memoria y tiempo
+        empty = [[{'month': m, 'vp': 0.0, 'lp3': 0.0, 'ov': 0.0, 'paidRank': r} for r in ranks] for m in months]
+        d_rows += int(part['stats']['rows'])
+        d_skip += int(part['stats']['skipped'])
+        for (aid, name, dept, high, rank_dates, vps, lp3s, ovs, pars, enr, spo) in \
+                _clean_rows(part, DP_ROW_LEN, 'Distributor Performance'):
+            aid = str(aid)
+            if isinstance(pars, int):
+                pars = [pars] * 12
+            if not (vps or lp3s or ovs):
+                recent = False
+                hist = [empty[i][p] for i, p in enumerate(pars)]
+            else:
+                vps, lp3s, ovs = vps or zeros, lp3s or zeros, ovs or zeros
+                recent = any(x > 0 for c in (vps, lp3s, ovs) for x in c[:3])
+                hist = [{'month': m, 'vp': float(v), 'lp3': float(l), 'ov': float(o), 'paidRank': ranks[p]}
+                        if v or l or o else empty[i][p]
+                        for i, (m, v, l, o, p) in enumerate(zip(months, vps, lp3s, ovs, pars))]
+            if len(hist) != 12:
+                raise ValueError('Un afiliado del Distributor Performance llegó con el historial incompleto.')
+            if aid in out:
+                d_dup += 1
+            e_id, e_name = people[enr]
+            s_id, s_name = people[spo]
+            out[aid] = {
+                'id': aid, 'name': str(name), 'department': str(dept), 'highestRank': ranks[high],
+                'enrollerId': e_id, 'enrollerName': e_name, 'sponsorId': s_id, 'sponsorName': s_name,
+                'leaderName': e_name, 'hasRecentVolume': recent,
+                'rankDates': {DP_DATE_RANKS[k]: dates[d] for k, d in (rank_dates or []) if dates[d]},
+                'history': hist,
+            }
+    PARSE_STATS['dp'] = {'rows': d_rows, 'skipped': d_skip, 'duplicates': d_dup, 'loaded': len(out)}
+    return months, out
+
+
 def compute_network_analytics(dp_history, months_list):
     """
     Series mensuales de TODA la red de Distributor Performance (no solo los afiliados en seguimiento),
@@ -1064,6 +1174,7 @@ def compute_network_analytics(dp_history, months_list):
     retained = [0] * n
     rank_latest = {}
     dept = {}
+    month_pos = {lab: p for p, lab in enumerate(labels)}
     for rec in dp_history.values():
         hist = rec.get('history') or []
         if len(hist) < n:
@@ -1074,7 +1185,6 @@ def compute_network_analytics(dp_history, months_list):
         high_order = order_of.get(rec.get('highestRank'), 0)
         dates = rec.get('rankDates') or {}
         dated_high = high_order >= 4          # llegó a Diamante o más: sus avances salen de las fechas oficiales
-        month_pos = {lab: p for p, lab in enumerate(labels)}
         if dates:
             adv_pos = set()
             for rid, mk in dates.items():
@@ -1130,9 +1240,13 @@ def compute_network_analytics(dp_history, months_list):
     top_dept = sorted(dept.items(), key=lambda kv: -kv[1]['active'])[:10]
     dept_all = {}
     unmapped = 0
+    codes = {}                              # nombre -> código (se repiten miles de veces)
     for rec in dp_history.values():
         last = (rec.get('history') or [{}])[0]
-        code = dept_code(rec.get('department'))
+        dep = rec.get('department')
+        if dep not in codes:
+            codes[dep] = dept_code(dep)
+        code = codes[dep]
         if code is None:
             if (last.get('vp', 0.0) or 0.0) >= 100.0:
                 unmapped += 1
@@ -1310,8 +1424,47 @@ def rank_consistency(target_affiliates):
             'matchRate': round(100.0 * match / ev, 1) if ev else None}
 
 
+def attach_forecasts(items, cfg, curve):
+    """Pronóstico de muchos afiliados: items = [(aff, eval_res, hist_cronológico, structural_known, light)].
+    Cada afiliado va pidiendo los cálculos que necesita (objetivo + multi-rango, luego camino de rangos) y todos los
+    pedidos de una ronda se resuelven juntos con NumPy; sin NumPy se calculan uno por uno con el mismo resultado."""
+    pending = []
+    for it in items:
+        g = _forecast_steps(*it, cfg)
+        jobs = next(g, None)
+        if jobs is not None:
+            pending.append((g, jobs))
+    while pending:
+        flat = [j for _, jobs in pending for j in jobs]
+        if predictor.np is not None:
+            res = predictor.forecast_batch(flat, cfg, curve)
+        else:
+            res = [_forecast_one(j, cfg, curve) for j in flat]
+        nxt, k = [], 0
+        for g, jobs in pending:
+            try:
+                nxt.append((g, g.send(res[k:k + len(jobs)])))
+            except StopIteration:
+                pass
+            k += len(jobs)
+        pending = nxt
+
+
 def attach_forecast(aff, eval_res, hist_chrono, structural_known, cfg, curve):
-    """Calcula el pronóstico calibrado (incluyendo objetivos multi-rango) y deriva score/estado a partir de él."""
+    """Pronóstico de un solo afiliado (ver attach_forecasts)."""
+    attach_forecasts([(aff, eval_res, hist_chrono, structural_known, False)], cfg, curve)
+
+
+def _forecast_one(j, cfg, curve):
+    """Respaldo escalar de predictor.forecast_batch para un job."""
+    aff = dict(j['aff'], hiddenGap=j['hidden'])
+    return predictor.forecast_affiliate(aff, j['spec'], lambda lb, rk: j['legs'], cfg, curve, j['structural'], j['hist'],
+                                        j['requal'], current_peak_order=j['peak'])
+
+
+def _forecast_steps(aff, eval_res, hist_chrono, structural_known, light, cfg):
+    """Generador: entrega listas de jobs, recibe sus pronósticos y deriva score/estado del afiliado.
+    light = solo interesa la probabilidad (el detalle del pronóstico se descarta después)."""
     aff['predictionScore'] = eval_res['progress']
     aff['isPotentialAdvancement'] = eval_res['isPotential']
     aff['targetRank'] = eval_res['targetRank']
@@ -1342,9 +1495,22 @@ def attach_forecast(aff, eval_res, hist_chrono, structural_known, cfg, curve):
     base_peak = max(real_order, high_order) if high_order == 0 else high_order
     aff['hiddenGap'] = bool(eval_res.get('hiddenGap')) or bool(
         aff.get('inTargetReport') and paper_rank_order(aff) > real_order)
-    legs_fn = lambda lb, rk: min(count_legs_for_rank(lb, rk), front_cap)
-    fc = predictor.forecast_affiliate(aff, target_spec, legs_fn, cfg, curve,
-                                      structural_known, hist_chrono, requal, current_peak_order=base_peak)
+    legs_by_rank = aff.get('legsByRank') or {}
+    if not any(legs_by_rank.values()):
+        legs_by_rank = {}
+
+    def job(spec, hidden):
+        legs = (min(count_legs_for_rank(legs_by_rank, spec['req_legs_rank']), front_cap)
+                if structural_known and legs_by_rank and spec['req_legs_count'] > 0 else 0)
+        return {'aff': aff, 'spec': spec, 'legs': legs, 'hidden': hidden, 'structural': structural_known,
+                'hist': hist_chrono, 'requal': requal, 'peak': base_peak, 'light': light}
+
+    multi = sorted(aff['multiRankTargets'], key=lambda m: m['order']) if structural_known else []
+    others = [mt for mt in multi if mt['rankId'] != target_id]
+    # hiddenGap de cada rango extra: solo si cumple en papel ese rango específico pero no califica en tiempo real
+    fc, *rest = yield ([job(target_spec, aff['hiddenGap'])]
+                       + [job(RANK_BY_ID[mt['rankId']], bool(mt.get('hiddenGap'))) for mt in others])
+    m_fcs = {mt['rankId']: r for mt, r in zip(others, rest)}
     fc['eligible'] = True
     fc['requiresRequalify'] = requal is not None
     p3 = fc['probability']['3']
@@ -1358,16 +1524,8 @@ def attach_forecast(aff, eval_res, hist_chrono, structural_known, cfg, curve):
     if structural_known and aff['multiRankTargets']:
         enriched = []
         prev_probs = None
-        orig_hidden = aff.get('hiddenGap')
-        for mt in sorted(aff['multiRankTargets'], key=lambda m: m['order']):
-            m_spec = RANK_BY_ID[mt['rankId']]
-            if mt['rankId'] == target_id:
-                m_fc = fc
-            else:
-                # hiddenGap aplica solo si cumple en papel este rango específico pero no califica en tiempo real
-                aff['hiddenGap'] = bool(mt.get('hiddenGap'))
-                m_fc = predictor.forecast_affiliate(aff, m_spec, legs_fn, cfg, curve,
-                                                  True, hist_chrono, requal, current_peak_order=base_peak)
+        for mt in multi:
+            m_fc = fc if mt['rankId'] == target_id else m_fcs[mt['rankId']]
             probs = dict(m_fc['probability'])
             if prev_probs is not None:
                 for hk in ('0', '1', '2', '3', '6'):
@@ -1387,7 +1545,6 @@ def attach_forecast(aff, eval_res, hist_chrono, structural_known, cfg, curve):
                 'bottleneck': m_fc['bottleneck'],
                 'requirements': m_fc['requirements'],
             })
-        aff['hiddenGap'] = orig_hidden
         aff['multiRankTargets'] = enriched
         eval_res['multiRankTargets'] = enriched
 
@@ -1395,35 +1552,33 @@ def attach_forecast(aff, eval_res, hist_chrono, structural_known, cfg, curve):
     if structural_known and aff.get('inTargetReport') and (p3 >= 2 or eval_res.get('isReady') or len(aff['multiRankTargets']) >= 2):
         ladder = []
         prev = None
-        orig_hidden = aff.get('hiddenGap')
         first_order = min(target_spec['order'], base_peak + 1)
-        for spec in RANK_SPECS:
-            if spec['order'] < first_order or spec['order'] > first_order + 2:
-                continue
-            if spec['order'] > base_peak or spec['id'] == target_id:
-                if spec['id'] == target_id:
-                    l_fc = fc
-                else:
-                    aff['hiddenGap'] = bool(aff.get('inTargetReport') and paper_rank_order(aff) >= spec['order']
-                                            and real_order < spec['order'])
-                    l_fc = predictor.forecast_affiliate(aff, spec, legs_fn, cfg, curve, True, hist_chrono,
-                                                        requal, current_peak_order=base_peak)
-                pr = dict(l_fc['probability'])
-                if prev is not None:
-                    for hk in pr:
-                        pr[hk] = min(pr[hk], prev.get(hk, pr[hk]))
-                prev = pr
-                ladder.append({
-                    'rankId': spec['id'],
-                    'order': spec['order'],
-                    'probability': {k: pr.get(k, 0) for k in ('1', '3', '6')},
-                    'etaMonths': l_fc['etaMonths'],
-                    'etaLabel': l_fc['etaLabel'],
-                    'complexity': l_fc['complexity'],
-                    'complexityLabel': l_fc['complexityLabel'],
-                    'bottleneck': l_fc['bottleneck'],
-                })
-        aff['hiddenGap'] = orig_hidden
+        steps = [sp for sp in RANK_SPECS if first_order <= sp['order'] <= first_order + 2
+                 and (sp['order'] > base_peak or sp['id'] == target_id)]
+        extra = [sp for sp in steps if sp['id'] != target_id]
+        paper = paper_rank_order(aff)
+        l_fcs = {}
+        if extra:
+            res = yield [job(sp, bool(aff.get('inTargetReport') and paper >= sp['order'] and real_order < sp['order']))
+                         for sp in extra]
+            l_fcs = {sp['id']: r for sp, r in zip(extra, res)}
+        for spec in steps:
+            l_fc = fc if spec['id'] == target_id else l_fcs[spec['id']]
+            pr = dict(l_fc['probability'])
+            if prev is not None:
+                for hk in pr:
+                    pr[hk] = min(pr[hk], prev.get(hk, pr[hk]))
+            prev = pr
+            ladder.append({
+                'rankId': spec['id'],
+                'order': spec['order'],
+                'probability': {k: pr.get(k, 0) for k in ('1', '3', '6')},
+                'etaMonths': l_fc['etaMonths'],
+                'etaLabel': l_fc['etaLabel'],
+                'complexity': l_fc['complexity'],
+                'complexityLabel': l_fc['complexityLabel'],
+                'bottleneck': l_fc['bottleneck'],
+            })
         if len(ladder) >= 2:
             fc['ladder'] = ladder
 
@@ -1486,7 +1641,7 @@ def get_dp_cache_info(country=None):
                 'dpFile': (d.get('signature') or {}).get('name'),
                 'months': len(d.get('monthsList') or []),
                 'lastClosedMonth': (d.get('monthsList') or [None])[0],
-                'affiliates': len(d.get('dpHistory') or {}),
+                'affiliates': (d.get('dpStats') or {}).get('loaded') or len(d.get('dpHistory') or {}),
                 'generatedAt': d.get('generatedAt'),
             }
             with open(meta_path, 'w', encoding='utf-8') as f:
@@ -1504,6 +1659,8 @@ def _load_dp_cache():
     try:
         with gzip.open(path, 'rb') as gz:
             data = json.loads(gz.read().decode('utf-8'))
+        if isinstance(data, dict) and 'dpClean' in data:        # v2: guardado tal como lo envió el navegador
+            data['monthsList'], data['dpHistory'] = dp_from_clean(data.pop('dpClean'))
         if isinstance(data, dict) and 'dpHistory' in data and 'monthsList' in data and 'network' in data:
             return data
     except Exception:
@@ -1511,18 +1668,18 @@ def _load_dp_cache():
     return None
 
 
-def _save_dp_cache(sig, months_list, dp_history, base_network, dp_stats):
+def _save_dp_cache(sig, months_list, dp_history, base_network, dp_stats, clean_parts=None):
     path = _dp_cache_file()
     os.makedirs(os.path.dirname(path), exist_ok=True)
     generated_at = datetime.now().isoformat(timespec='seconds')
     payload = {
-        'version': 1,
+        'version': 2 if clean_parts else 1,
         'generatedAt': generated_at,
         'signature': sig,
         'monthsList': months_list,
-        'dpHistory': dp_history,
         'network': base_network,
         'dpStats': dp_stats or {},
+        **({'dpClean': clean_parts} if clean_parts else {'dpHistory': dp_history}),
     }
     raw = json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
     gz_bytes = gzip.compress(raw, compresslevel=1)
@@ -1549,7 +1706,14 @@ MODEL_CACHE_PATH = os.path.join(BASE_DIR, 'config', 'trained_models.json')
 
 
 def _load_trained_models(country_code):
-    """Carga calibración pre-entrenada para inferencia ultrarrápida (Vercel / modo cache)."""
+    """Coeficientes ya entrenados: primero MongoDB (los del propio país), luego config/trained_models.json."""
+    if storage.enabled():
+        try:
+            m = storage.models_get(country_code)
+            if m:
+                return m
+        except Exception as e:
+            print(f'[modelos] no se pudieron leer de MongoDB: {e}')
     try:
         with open(MODEL_CACHE_PATH, 'r', encoding='utf-8') as f:
             data = json.load(f)
@@ -1566,36 +1730,107 @@ def _load_trained_models(country_code):
 
 
 def _save_trained_models(country_code, calib_curve, rank_stats, churn_res, bt, dp_count=0, dp_key=None):
-    """Guarda o actualiza los pesos entrenados por país en config/trained_models.json (solo datos reales)."""
+    """Guarda los pesos entrenados del país en MongoDB (si está activo) y en config/trained_models.json (solo datos reales)."""
     if dp_count < 500 or not (calib_curve or (churn_res and churn_res.get('model'))):
-        return
+        return None
+    rec = {
+        'trainedAt': datetime.now().isoformat(timespec='seconds'),
+        'dpKey': dp_key,
+        'calib_curve': calib_curve,
+        'rank_stats': rank_stats,
+        'churn_res': churn_res,
+        'bt_metrics': bt.get('metrics'),
+    }
+    if storage.enabled():
+        try:
+            storage.models_put(country_code, rec)
+        except Exception as e:
+            print(f'[modelos] no se pudieron guardar en MongoDB: {e}')
+    if os.environ.get('VERCEL'):
+        return rec                      # el disco del proyecto es de solo lectura en la nube
     try:
         existing = {}
         if os.path.exists(MODEL_CACHE_PATH):
             with open(MODEL_CACHE_PATH, 'r', encoding='utf-8') as f:
                 existing = json.load(f) or {}
         by_country = existing.get('countries') if isinstance(existing.get('countries'), dict) else {}
-        by_country[country_code] = {
-            'trainedAt': datetime.now().isoformat(timespec='seconds'),
-            'dpKey': dp_key,
-            'calib_curve': calib_curve,
-            'rank_stats': rank_stats,
-            'churn_res': churn_res,
-            'bt_metrics': bt.get('metrics'),
-        }
+        by_country[country_code] = rec
         os.makedirs(os.path.dirname(MODEL_CACHE_PATH), exist_ok=True)
         with open(MODEL_CACHE_PATH, 'w', encoding='utf-8') as f:
             json.dump({'version': 1, 'countries': by_country}, f, ensure_ascii=False, separators=(',', ':'))
     except OSError:
         pass
+    return rec
 
 
-def run_integration(target_path, dist_perf_path=None, progress=None):
+def train_models(dp_history, months_list, country_code, dp_key=None):
+    """Reentrenamiento completo (backtest de 12 meses de avance + riesgo de caída). Devuelve (bt, rank_stats, churn_res)."""
+    print(f"  📐 Calibrando probabilidades con backtest de {len(months_list)} meses...")
+    groups = predictor.history_groups(dp_history, RANK_BY_ID, 2) if predictor.np is not None else None
+    bt = predictor.run_backtest(dp_history, RANK_BY_ID, RANK_BY_ORDER, groups)
+    rank_stats = predictor.empirical_rank_stats(dp_history, RANK_SPECS, RANK_BY_ID, groups)
+    val = (bt.get('metrics', {}).get('horizons', {}).get('3') or {}).get('validation') or {}
+    print(f"     ✅ Muestras: {bt.get('metrics', {}).get('samples')} | AUC validación h=3: {val.get('auc')} (baseline LP3 {val.get('aucBaselineLP3')}) | Brier: {val.get('brier')} (ingenuo {val.get('brierNaive')})")
+    print("  🛡️ Entrenando modelo de riesgo de caída...")
+    churn_res = churn.run_churn_backtest(dp_history, RANK_BY_ID, groups)
+    _save_trained_models(country_code, bt.get('models', {}), rank_stats, churn_res, bt, len(dp_history), dp_key=dp_key)
+    return bt, rank_stats, churn_res
+
+
+def retrain_from_cache():
+    """Reentrena los modelos del país actual con el último Distributor Performance cargado."""
+    cached = _load_dp_cache()
+    if not cached:
+        raise ValueError('No hay Distributor Performance cargado para este país: súbelo primero.')
+    if predictor.np is None:
+        raise ValueError('Falta numpy en el servidor: pip install numpy')
+    t0 = time.time()
+    n = len(cached['dpHistory'])
+    if n < 500:
+        raise ValueError(f'Muy pocos afiliados para entrenar ({n}; mínimo 500).')
+    bt, _, churn_res = train_models(cached['dpHistory'], cached['monthsList'], countries.current(),
+                                    (cached.get('signature') or {}).get('key'))
+    if not bt.get('models') and not churn_res.get('model'):
+        raise ValueError('El historial no tiene suficientes muestras para entrenar.')
+    val = (bt['metrics'].get('horizons', {}).get('3') or {}).get('validation') or {}
+    return {'seconds': round(time.time() - t0, 1), 'samples': bt['metrics'].get('samples'), 'auc': val.get('auc'),
+            'churnAuc': (churn_res.get('metrics') or {}).get('auc')}
+
+
+def _without_gc(fn):
+    """Pausa el recolector de ciclos mientras se arman cientos de miles de dicts (ahorra ~25% del tiempo)."""
+    @functools.wraps(fn)
+    def run(*a, **kw):
+        was = gc.isenabled()
+        gc.disable()
+        try:
+            return fn(*a, **kw)
+        finally:
+            if was:
+                gc.enable()
+    return run
+
+
+@_without_gc
+def store_dp_clean(parts, sig):
+    """Guarda como caché un Distributor Performance enviado por el navegador. Devuelve (meses, historial, red, meta)."""
+    months_list, dp_history = dp_from_clean(parts)
+    if not dp_history:
+        raise ValueError('El Distributor Performance no trae afiliados válidos.')
+    network = compute_network_analytics(dp_history, months_list)
+    meta, _ = _save_dp_cache(sig, months_list, dp_history, network, PARSE_STATS['dp'], clean_parts=parts)
+    return months_list, dp_history, network, meta
+
+
+@_without_gc
+def run_integration(target_path, dist_perf_path=None, progress=None, target_data=None, dp_clean=None, retrain=False):
     """
     Combina Target Report + Distributor Performance aplicando las reglas oficiales de calificación:
     - Filtra los afiliados para mantener la base ágil y con foco en quienes realmente están cumpliendo.
     - Aplica la regla HighRank: el avance solo aplica si la meta es SUPERIOR al rango más alto alcanzado.
     - Reutiliza caché de Distributor Performance cuando el archivo no cambia o en sincronizaciones Target-only.
+    target_data: (mes, afiliados) ya leídos. dp_clean: (partes del navegador, firma), sin leer ningún CSV.
+    retrain: fuerza el reentrenamiento aunque existan coeficientes guardados.
     """
     t0 = time.time()
     print(f"🚀 Iniciando integración 4Life Intelligence...")
@@ -1604,7 +1839,7 @@ def run_integration(target_path, dist_perf_path=None, progress=None):
     _p = (lambda stage, pct: progress(stage, pct)) if progress else (lambda stage, pct: None)
     _p("Leyendo Target Report", 5)
     print(f"  📥 Leyendo Target Report: {os.path.basename(target_path)}...")
-    month_key, target_affiliates = process_target_report(target_path)
+    month_key, target_affiliates = target_data or process_target_report(target_path)
     print(f"     ✅ {len(target_affiliates)} afiliados en Target Report para {month_key}")
 
     # 2. Distributor Performance (o caché precalculado para sincronización rápida Target-only)
@@ -1612,8 +1847,10 @@ def run_integration(target_path, dist_perf_path=None, progress=None):
     dp_meta = {}
     base_network = None
     dp_sig = _dp_signature(dist_perf_path) if dist_perf_path else None
-    cached_dp = _load_dp_cache()
-    if dist_perf_path is None:
+    cached_dp = None if dp_clean else _load_dp_cache()
+    if dp_clean:
+        dp_sig = dp_clean[1]
+    elif dist_perf_path is None:
         if not cached_dp:
             raise ValueError('No hay Distributor Performance cargado ni en caché para este país.')
         reused_dp = True
@@ -1629,6 +1866,10 @@ def run_integration(target_path, dist_perf_path=None, progress=None):
         PARSE_STATS['dp'] = dict(cached_dp.get('dpStats') or {})
         dp_meta = {'dpFile': dp_sig.get('name'), 'dpKey': dp_sig.get('key'), 'months': len(months_list)}
         print(f"  ⚡ Caché DP reutilizado ({dp_meta.get('dpFile')}): {len(dp_history)} afiliados, {len(months_list)} meses")
+    elif dp_clean:
+        _p("Armando historial de Distributor Performance", 14)
+        months_list, dp_history, base_network, dp_meta = store_dp_clean(*dp_clean)
+        print(f"     ✅ {len(dp_history)} afiliados con {len(months_list)} meses de historial (datos limpios del navegador)")
     else:
         _p("Leyendo Distributor Performance (56 mil filas)", 14)
         print(f"  📥 Leyendo Distributor Performance: {os.path.basename(dist_perf_path)}...")
@@ -1645,7 +1886,7 @@ def run_integration(target_path, dist_perf_path=None, progress=None):
     force_cached = (os.environ.get('VERCEL') == '1' or os.environ.get('FOURLIFE_USE_CACHED_MODELS') == '1')
     candidate_models = _load_trained_models(country_code)
     use_model_cache = bool(
-        candidate_models and (
+        candidate_models and not retrain and (
             force_cached
             or (reused_dp and candidate_models.get('dpKey') == dp_sig.get('key'))
         )
@@ -1653,24 +1894,21 @@ def run_integration(target_path, dist_perf_path=None, progress=None):
     cached_models = candidate_models if use_model_cache else None
 
     if cached_models:
-        print(f"  ⚡ Cargando modelos pre-entrenados ({country_code}) desde trained_models.json...")
+        print(f"  ⚡ Cargando modelos pre-entrenados ({country_code}) ")
         calib_curve = cached_models.get('calib_curve') or {}
         rank_stats = cached_models.get('rank_stats') or {}
-        churn_res_cached = cached_models.get('churn_res')
+        churn_res_cached = cached_models.get('churn_res') or {}
         bt = {'metrics': cached_models.get('bt_metrics') or {'note': 'cached'}}
     else:
-        print(f"  📐 Calibrando probabilidades con backtest de {len(months_list)} meses...")
-        bt = predictor.run_backtest(dp_history, RANK_BY_ID, RANK_BY_ORDER)
+        bt, rank_stats, churn_res_cached = train_models(dp_history, months_list, country_code, (dp_sig or {}).get('key'))
         calib_curve = bt.get('models', {})
-        rank_stats = predictor.empirical_rank_stats(dp_history, RANK_SPECS, RANK_BY_ID)
-        churn_res_cached = None
-        val = (bt.get('metrics', {}).get('horizons', {}).get('3') or {}).get('validation') or {}
-        print(f"     ✅ Muestras: {bt.get('metrics', {}).get('samples')} | AUC validación h=3: {val.get('auc')} (baseline LP3 {val.get('aucBaselineLP3')}) | Brier: {val.get('brier')} (ingenuo {val.get('brierNaive')})")
 
     # 3. Merge y Evaluación de Calificación
     _p("Evaluando requisitos de cada afiliado", 52)
     print(f"  🧠 Evaluando requisitos de calificación oficial y filtrando red activa...")
     final_affiliates = []
+    to_forecast = []            # se pronostican todos juntos (NumPy) al terminar cada recorrido
+    country_name = _country_name()
     target_ids = set()
 
     for aff in target_affiliates:
@@ -1723,9 +1961,11 @@ def run_integration(target_path, dist_perf_path=None, progress=None):
         # Evaluar avance con regla HighRank + pronóstico calibrado
         eval_res = evaluate_affiliate_advancement(aff)
         aff['advancementEval'] = eval_res
-        attach_forecast(aff, eval_res, list(reversed(full_hist)), True, fc_cfg, calib_curve)
+        to_forecast.append((aff, eval_res, full_hist[::-1], True, False))
 
         final_affiliates.append(aff)
+
+    attach_forecasts(to_forecast, fc_cfg, calib_curve)
 
     consistency = rank_consistency(target_affiliates)
     network = dict(base_network)
@@ -1757,6 +1997,8 @@ def run_integration(target_path, dist_perf_path=None, progress=None):
     }
 
     added_from_hist = 0
+    to_forecast = []
+    no_data = []
     inc = {'active': 0, 'sponsor': 0, 'leader': 0}
     exc = {'withHistory': 0, 'noVolume': 0}
 
@@ -1796,7 +2038,7 @@ def run_integration(target_path, dist_perf_path=None, progress=None):
             'id': aid,
             'name': hist_rec['name'],
             'department': hist_rec['department'],
-            'country': _country_name(),
+            'country': country_name,
             'phone': '',
             'rankId': hist_rec['highestRank'],
             'qualifyingRankId': first_m.get('paidRank') or hist_rec['highestRank'],
@@ -1826,14 +2068,10 @@ def run_integration(target_path, dist_perf_path=None, progress=None):
             full_hist_dp = hist_list
             eval_res = evaluate_affiliate_advancement(aff_obj)
             aff_obj['advancementEval'] = eval_res
-            attach_forecast(aff_obj, eval_res, list(reversed(full_hist_dp[1:])), False, fc_cfg, calib_curve)
-            # Sin Target no hay datos del mes en curso (inscritos, piernas, volumen actual): no se pronostica.
-            if aff_obj.get('rankId') != 'preferred_customer':
-                aff_obj['forecast'] = {'eligible': False, 'noCurrentData': True,
-                                       'reason': 'Sin datos del mes en curso (no aparece en el Target Report)'}
-                aff_obj['predictionScore'] = 0
-                aff_obj['isPotentialAdvancement'] = False
-                aff_obj['status'] = 'no_current_data'
+            is_pc = aff_obj.get('rankId') == 'preferred_customer'
+            to_forecast.append((aff_obj, eval_res, full_hist_dp[:0:-1], False, not is_pc))
+            if not is_pc:
+                no_data.append(aff_obj)
         else:
             aff_obj['advancementEval'] = {'eligible': False, 'nextRankId': None, 'isReady': False, 'isClose': False, 'compliancePct': 0}
             aff_obj['forecast'] = {'eligible': False, 'noCurrentData': True,
@@ -1845,27 +2083,32 @@ def run_integration(target_path, dist_perf_path=None, progress=None):
         final_affiliates.append(aff_obj)
         added_from_hist += 1
 
+    attach_forecasts(to_forecast, fc_cfg, calib_curve)
+    # Sin Target no hay datos del mes en curso (inscritos, piernas, volumen actual): no se muestra pronóstico.
+    for aff_obj in no_data:
+        aff_obj['forecast'] = {'eligible': False, 'noCurrentData': True,
+                               'reason': 'Sin datos del mes en curso (no aparece en el Target Report)'}
+        aff_obj['predictionScore'] = 0
+        aff_obj['isPotentialAdvancement'] = False
+        aff_obj['status'] = 'no_current_data'
+
     # 5. Riesgo de caída (probabilidad de dejar de ser activo el mes siguiente)
     _p("Calculando riesgo de caída", 74)
-    if churn_res_cached is not None:
-        churn_res = churn_res_cached
-        print("  ⚡ Aplicando modelo pre-entrenado de riesgo de caída...")
-    else:
-        print("  🛡️ Entrenando modelo de riesgo de caída...")
-        churn_res = churn.run_churn_backtest(dp_history, RANK_BY_ID)
-        _save_trained_models(country_code, calib_curve, rank_stats, churn_res, bt, len(dp_history), dp_key=(dp_sig or {}).get('key'))
+    churn_res = churn_res_cached
     churn_model = churn_res.get('model')
     cm = churn_res.get('metrics') or {}
     print(f"     ✅ Riesgo de caída: AUC validación {cm.get('auc')} | Brier {cm.get('brier')} (ingenuo {cm.get('brierNaive')})")
     n_churn = 0
+    at_risk = []
     for a in final_affiliates:
         if a.get('status') in ('inactive', 'not_applicable') or a.get('rankId') == 'preferred_customer':
             continue
         rec = dp_history.get(a['id'])
         if not rec:
             continue
-        peak_order = RANK_BY_ID.get(a.get('highestRank'), RANK_SPECS[0])['order']
-        c = churn.predict_churn(churn_model, rec, peak_order)
+        at_risk.append((a, rec, RANK_BY_ID.get(a.get('highestRank'), RANK_SPECS[0])['order']))
+    risks = churn.predict_churn_batch(churn_model, [(rec, peak) for _, rec, peak in at_risk])
+    for (a, _, _), c in zip(at_risk, risks):
         if not c:
             continue
         if a.get('inTargetReport') and (a.get('vp') or 0) >= 100 and not a.get('volumeMirrorsClosed'):
@@ -1928,6 +2171,9 @@ def run_integration(target_path, dist_perf_path=None, progress=None):
             'liveAccuracy': live_acc,
             'consistency': consistency,
             'churn': churn_res.get('metrics'),
+            'churnModel': churn_model,
+            'trainedAt': (cached_models or {}).get('trainedAt') or datetime.now().isoformat(timespec='seconds'),
+            'pretrained': bool(cached_models),
             'config': fc_cfg,
         },
         'network': network,
@@ -2036,10 +2282,10 @@ def pack_dataset(payload):
     for a in payload['affiliates']:
         hist_packed = []
         for h in (a.get('history') or []):
-            vp = _compact_num(h.get('vp'))
-            lp3 = _compact_num(h.get('lp3'))
-            ov = _compact_num(h.get('ov'))
-            pr = h.get('paidRank') or ''
+            vp, lp3, ov, pr = h.get('vp'), h.get('lp3'), h.get('ov'), h.get('paidRank') or ''
+            if not (vp or lp3 or ov) and pr in ('', 'affiliate', 'preferred_customer'):
+                continue
+            vp, lp3, ov = _compact_num(vp), _compact_num(lp3), _compact_num(ov)
             if vp == 0 and lp3 == 0 and ov == 0 and pr in ('', 'affiliate', 'preferred_customer'):
                 continue
             m = h.get('month') or ''
@@ -2136,6 +2382,7 @@ def hydrate_dataset(data):
     months = data.get('monthsTracked') or []
     active_month = data.get('activeMonth')
     last_closed = months[0] if months else None
+    default_country = _country_name()
 
     affiliates = []
     for r in data['rows']:
@@ -2168,7 +2415,7 @@ def hydrate_dataset(data):
             'name': r[1],
             'phone': r[2],
             'department': depts[r[3]],
-            'country': countries[r[4]] or _country_name(),
+            'country': countries[r[4]] or default_country,
             'rankId': rk_id,
             'qualifyingRankId': ranks[r[6]] or rk_id,
             'lastPaidRank': ranks[r[7]] or rk_id,

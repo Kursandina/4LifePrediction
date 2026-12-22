@@ -2300,6 +2300,9 @@ function renderImportPage() {
             <button class="btn btn-secondary btn-sm" onclick="loadServerDatasetDirectly()">
               ${uiIcon('refresh', 14)} ${es ? 'Cargar Dataset Existente' : 'Load Existing Dataset'}
             </button>
+            <button class="btn btn-ghost btn-sm" onclick="iaRetrain(this)" title="${es ? 'Opcional: recalcula los modelos con el backtest de 12 meses. Las cargas normales usan los ya entrenados.' : 'Optional: recomputes the models with the 12-month backtest. Normal uploads use the trained ones.'}">
+              🧠 ${es ? 'Reentrenar modelos' : 'Retrain models'}
+            </button>
           </div>
           <!-- Barra de progreso o resultado visible junto a la zona de carga -->
           <div id="serverProcessStatus" style="display:none; margin-top:12px; padding:12px 14px; border-radius:var(--radius-md); font-size:0.85rem;"></div>

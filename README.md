@@ -238,3 +238,14 @@ El detalle de cada afiliado muestra los próximos 3 rangos con su probabilidad a
 Los reportes grandes pueden pasar el límite de tiempo/memoria de Vercel. Alternativa sin procesar en la nube:
 1. En tu computador: `python server.py`, elige el país, sube los dos reportes y procesa. Al terminar crea `exports/dataset_<PAÍS>_<AAAA-MM-DD>.json` (país y día de la carga; p. ej. `dataset_CA_2026-12-21.json`) y muestra un enlace para descargarlo (`/api/dataset/export?country=XX`).
 2. En la app de la nube: elige el mismo país en *Importar Datos* y arrastra ese archivo (`.json` o `.json.gz`). Se instala tal cual, sin procesar. Si el país del nombre no coincide con el país activo, la app lo rechaza.
+
+## ⚡ Importación directa en la nube (Vercel)
+Al soltar los reportes en *Importar Datos* en la nube, el navegador hace el trabajo pesado y Vercel solo calcula:
+1. `js/csvworker.js` lee el CSV en segundo plano (PapaParse), quita metadatos y filas sin ID, deja solo las columnas necesarias y comprime con gzip.
+2. Se envía a `POST /api/import/direct` en **una sola petición** si pesa menos de 3,5 MB; si no, en lotes de máx. 40.000 filas (`upload_id`, `batch_index`, `total_batches`) que el servidor une antes de calcular.
+3. El servidor aplica los **coeficientes ya entrenados** (inferencia). El dataset resultante se descarga por partes si pasa de 4 MB, porque Vercel tampoco responde más de 4,5 MB.
+
+**Reentrenar los modelos** es opcional. Tres formas: procesar un Performance nuevo en local (siempre entrena), subir a la nube el `dataset_<PAÍS>_<fecha>.json` generado en local (lleva sus coeficientes) o el botón *🧠 Reentrenar modelos*. En la nube se guardan en MongoDB (colección `models`); si no hay, se usa `config/trained_models.json`.
+Si el navegador no soporta esta vía, la app usa automáticamente la subida de archivos anterior. El flujo local (carpeta `import/` o arrastrar) no cambia.
+
+Pruebas: `pip install -r requirements.txt mongomock` y `python -m unittest test_engine` (las de importación directa requieren Node).

@@ -34,6 +34,7 @@ import countries
 import posixpath
 from urllib.parse import unquote
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 _uploads_sig = {}          # por país
@@ -299,6 +300,7 @@ def _import_dataset(name, raw, updated_by=None):
     meta = {'generatedAt': data.get('generatedAt'), 'activeMonth': data.get('activeMonth'),
             'executionTimeSeconds': data.get('executionTimeSeconds'), 'stats': data.get('stats'),
             'country': code, 'importedFrom': name, 'updatedBy': updated_by}
+    _install_models(code, data.get('forecastModel') or {})
     if storage.enabled():
         storage.dataset_put(None if raw_gz is not None else raw, meta, gz_bytes=raw_gz, json_len=len(raw))
     else:
@@ -310,6 +312,21 @@ def _import_dataset(name, raw, updated_by=None):
             fh.write(raw_gz if raw_gz is not None else __import__('gzip').compress(raw, compresslevel=1))
     _cached_info.clear()
     return {'activeMonth': data.get('activeMonth'), 'country': code, 'name': name}
+
+def _install_models(code, fm):
+    """Los coeficientes entrenados en local viajan dentro del dataset: se guardan en MongoDB para las cargas de la nube."""
+    if not storage.enabled() or not fm.get('models') or not fm.get('churnModel') or not fm.get('trainedAt'):
+        return
+    try:
+        old = storage.models_get(code)
+        if old and (old.get('trainedAt') or '') >= fm['trainedAt']:
+            return
+        storage.models_put(code, {'trainedAt': fm['trainedAt'], 'dpKey': None, 'calib_curve': fm['models'],
+                                  'rank_stats': fm.get('rankStats'), 'bt_metrics': fm.get('backtest'),
+                                  'churn_res': {'metrics': fm.get('churn'), 'model': fm['churnModel']}})
+    except Exception as e:
+        print(f'[modelos] no se pudieron guardar los del dataset importado: {e}')
+
 
 MAX_UPLOAD_BYTES = 400 * 1024 * 1024
 _PROC = {'country': None, 'running': False, 'stage': '', 'pct': 0, 'result': None, 'error': None, 'startedAt': None, 'warning': None}
@@ -339,20 +356,34 @@ def classify_report(name, head):
     return None
 
 
-def _month_of_target(path):
+def _read_target(path):
     try:
-        mk, _ = processor.process_target_report(path)
-        return mk
+        return processor.process_target_report(path)
     except Exception:
-        return None
+        return None                       # run_integration lo vuelve a leer y reporta el error
 
 
-def _before_process():
+def _parallel(*tasks):
+    """Ejecuta tareas de red a la vez (cada hilo con el país actual, que es por hilo) y propaga el primer error."""
+    code = countries.current()
+
+    def run(fn):
+        countries.set_current(code)
+        return fn()
+
+    with ThreadPoolExecutor(len(tasks)) as ex:
+        for f in [ex.submit(run, t) for t in tasks]:
+            f.result()
+
+
+def _before_process(need_dp_cache=True):
     """Con MongoDB: baja los snapshots previos (para medir precisión real) antes de procesar."""
     if storage.enabled():
         import snapshots
-        storage.snapshots_down(snapshots.default_snap_dir())
-        _sync_dp_cache_down()
+        tasks = [lambda: storage.snapshots_down(snapshots.default_snap_dir())]
+        if need_dp_cache:
+            tasks.append(_sync_dp_cache_down)
+        _parallel(*tasks)
 
 
 def _after_process(result, keep=(), meta_extra=None):
@@ -367,17 +398,25 @@ def _after_process(result, keep=(), meta_extra=None):
             'country': countries.current()}
     if meta_extra:
         meta.update({k: v for k, v in meta_extra.items() if v is not None})
-    if os.path.exists(ds_gz):
-        with open(ds_gz, 'rb') as f:
-            gz = f.read()
-        storage.dataset_put(None, meta, gz_bytes=gz, json_len=result.get('_jsonBytes'))
-    else:
-        with open(ds_file, 'rb') as f:
-            raw = f.read()
-        storage.dataset_put(raw, meta)
-    storage.snapshots_up(snapshots.default_snap_dir())
-    _sync_dp_cache_up(result)
+
+    def save_dataset():
+        if os.path.exists(ds_gz):
+            with open(ds_gz, 'rb') as f:
+                gz = f.read()
+            storage.dataset_put(None, meta, gz_bytes=gz, json_len=result.get('_jsonBytes'))
+        else:
+            with open(ds_file, 'rb') as f:
+                raw = f.read()
+            storage.dataset_put(raw, meta)
+
+    _parallel(save_dataset,
+              lambda: storage.snapshots_up(snapshots.default_snap_dir(), changed=(result.get('activeMonth'), 'accuracy_log')),
+              lambda: _sync_dp_cache_up(result))
     storage.uploads_clear(keep_names=keep)          # el Distributor Performance usado se conserva para el próximo Target
+    _clear_local_uploads(keep)
+
+
+def _clear_local_uploads(keep=()):
     _uploads_sig.pop(countries.current(), None)
     udir = _uploads_dir()
     for fn in os.listdir(udir):
@@ -389,17 +428,19 @@ def _after_process(result, keep=(), meta_extra=None):
             pass
 
 
-def _execute_process(target_f, dp_f, force=False, progress=None, updated_by=None):
-    """Ejecuta la integración completa (compartido entre modo síncrono/Vercel y hilo en segundo plano)."""
+def _execute_process(target_f, dp_f, force=False, progress=None, updated_by=None, target_data=None, dp_clean=None, retrain=False):
+    """Ejecuta la integración completa (compartido entre modo síncrono/Vercel y hilo en segundo plano).
+    target_data / dp_clean: reportes ya limpios enviados por el navegador (no se lee ningún archivo)."""
     t0 = time.time()
-    _before_process()
+    _before_process(need_dp_cache=not dp_clean)
     prev = get_cached_dataset_info()
-    new_month = _month_of_target(target_f)
+    target_data = target_data or _read_target(target_f)
+    new_month = target_data[0] if target_data else None
     old_month = prev.get('activeMonth') if prev.get('exists') else None
     if new_month and old_month and new_month < old_month and not force:
         raise ValueError(f'El Target Report es de {new_month} y el dataset actual es de {old_month}. '
                          f'Parece un archivo viejo; si es intencional, procésalo con "forzar".')
-    result = processor.run_integration(target_f, dp_f, progress=progress)
+    result = processor.run_integration(target_f, dp_f, progress=progress, target_data=target_data, dp_clean=dp_clean, retrain=retrain)
     _cached_info.clear()
     dp_name = os.path.basename(dp_f) if dp_f else ((result.get('dpCacheInfo') or {}).get('dpFile') or 'DP caché')
     _after_process(result, keep=(os.path.basename(dp_f),) if dp_f else (), meta_extra={
@@ -415,6 +456,101 @@ def _execute_process(target_f, dp_f, force=False, progress=None, updated_by=None
             warning = (f'El Distributor Performance llega hasta {dp_last} y el Target Report es de {result["activeMonth"]}: '
                        f'lo esperado es {exp}. Revisa que ambos reportes sean del mismo corte.')
     return result, round(time.time() - t0, 2), warning
+
+
+# ───────────── Importación directa: datos ya limpios desde el navegador (js/csvworker.js) ─────────────
+MAX_BATCH_BYTES = 4_400_000               # Vercel corta en 4,5 MB
+MAX_BATCH_RAW = 250 * 1024 * 1024         # tope descomprimido por lote (protege de un gzip malicioso)
+_UPLOAD_ID_RE = re.compile(r'^[A-Za-z0-9-]{8,64}$')
+
+
+def _batch_dir(upload_id):
+    return os.path.join(DATA_DIR, 'batches', f'{countries.current()}_{upload_id}')
+
+
+def _batch_put(upload_id, idx, total, data):
+    if storage.enabled():
+        return storage.batch_put(upload_id, idx, total, data)
+    d = _batch_dir(upload_id)
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, f'{idx}.gz'), 'wb') as f:
+        f.write(data)
+    return len(os.listdir(d))
+
+
+def _batch_get_all(upload_id, total):
+    if storage.enabled():
+        return storage.batch_get_all(upload_id, total)
+    out = []
+    for i in range(total):
+        with open(os.path.join(_batch_dir(upload_id), f'{i}.gz'), 'rb') as f:
+            out.append(f.read())
+    return out
+
+
+def _batch_clear(upload_id):
+    if storage.enabled():
+        return storage.batch_clear(upload_id)
+    import shutil
+    shutil.rmtree(_batch_dir(upload_id), ignore_errors=True)
+
+
+def _decode_batch(gz):
+    def bad_constant(name):
+        raise ValueError(f'Número inválido en los datos: {name}')
+
+    try:
+        d = zlib.decompressobj(16 + zlib.MAX_WBITS)          # gzip en memoria, con tope de tamaño
+        raw = d.decompress(gz, MAX_BATCH_RAW)
+        if d.unconsumed_tail:
+            raise ValueError('El lote descomprimido es demasiado grande.')
+        if not d.eof:
+            raise ValueError('El lote llegó incompleto; reintenta.')
+        data = json.loads(raw, parse_constant=bad_constant)
+    except zlib.error:
+        raise ValueError('El lote no es un gzip válido.')
+    if not isinstance(data, dict) or data.get('v') != 1 or not (data.get('target') or data.get('dp')):
+        raise ValueError('Formato de datos no reconocido. Recarga la página y reintenta.')
+    return data
+
+
+def _import_clean(batches, force=False, retrain=False, updated_by=None):
+    """Une los lotes y calcula. Solo Distributor Performance: queda guardado a la espera del Target Report."""
+    import hashlib
+    t0 = time.time()
+    data = [_decode_batch(b) for b in batches]
+    targets = [d['target'] for d in data if d.get('target')]
+    dps = [d['dp'] for d in data if d.get('dp')]
+    names = data[0].get('meta') or {}
+    name_of = lambda kind, default: os.path.basename(str((names.get(kind) or {}).get('name') or default))[:120]
+    try:
+        dp_clean = None
+        if dps:
+            dp_name = name_of('dp', 'Distributor Performance')
+            digest = hashlib.sha256(b''.join(batches)).hexdigest()[:16]
+            size = int((names.get('dp') or {}).get('size') or 0)
+            dp_clean = (dps, {'name': dp_name, 'size': size, 'headSha': digest, 'key': f'{dp_name}:{size}:{digest}'})
+        if not targets:
+            months, hist, _, _ = processor.store_dp_clean(*dp_clean)
+            _sync_dp_cache_up({})
+            if storage.enabled():
+                storage.uploads_clear(kind='dp')              # un DP crudo anterior no debe ganarle a este
+                _clear_local_uploads()
+            return {'success': True, 'kind': 'dp', 'dpFile': dp_name, 'affiliates': len(hist), 'lastClosedMonth': months[0],
+                    'seconds': round(time.time() - t0, 1)}
+        target_data = processor.target_from_clean(targets)
+        if not target_data[1]:
+            raise ValueError('El Target Report no trae afiliados válidos.')
+    except (KeyError, IndexError, TypeError) as e:
+        raise ValueError(f'Los datos llegaron con un formato inesperado ({type(e).__name__}). Recarga la página y reintenta.')
+    target_name = name_of('target', 'Target Report')
+    result, _, warning = _execute_process(target_name, None, force=force, updated_by=updated_by,
+                                          target_data=target_data, dp_clean=dp_clean, retrain=retrain)
+    total_t = round(time.time() - t0, 2)
+    return {'success': True, 'kind': 'full', 'executionTimeSeconds': total_t, 'seconds': round(total_t, 1),
+            'activeMonth': result.get('activeMonth'), 'stats': result.get('stats'), 'targetFile': target_name,
+            'dpFile': (result.get('dpCacheInfo') or {}).get('dpFile') or 'DP caché', 'exportFile': result.get('exportFile'),
+            'warning': warning}
 
 
 def _run_process_thread(target_f, dp_f, force, country=None, updated_by=None):
@@ -449,7 +585,7 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
     COUNTRY_FREE = ('/api/auth/', '/api/admin/', '/api/countries')
     ADMIN_API_PREFIXES = ('/api/admin', '/api/email', '/api/contacts')
     # Cargar archivos y procesar: administradores, o usuarios con permiso de edición sobre el país elegido
-    EDIT_API_PREFIXES = ('/api/upload', '/api/process', '/api/dataset/export')
+    EDIT_API_PREFIXES = ('/api/upload', '/api/process', '/api/import/', '/api/models/', '/api/dataset/export')
 
     CSP = ("default-src 'self'; "
            "script-src 'self' 'unsafe-inline' https://accounts.google.com https://cdn.sheetjs.com; "
@@ -862,6 +998,56 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
             return self.send_json({'saved': name, 'kind': res['kind'], 'sizeMB': round(size / 1e6, 1), 'complete': True})
         return self.send_json({'partial': True, 'got': res['got'], 'total': res['total']})
 
+    def _handle_direct_import(self, parsed, user):
+        """POST /api/import/direct?upload_id&batch_index&total_batches[&force=1][&retrain=1] — cuerpo: gzip de JSON limpio.
+        Un lote: se procesa directo, sin guardar nada temporal. Varios: se guardan y el último los une y calcula."""
+        q = parse_qs(parsed.query)
+        get = lambda k, d: (q.get(k) or [d])[0]
+        try:
+            idx, total, upload_id = int(get('batch_index', '0')), int(get('total_batches', '1')), get('upload_id', '')
+        except ValueError:
+            return self.send_json({'error': 'bad_params', 'message': 'Parámetros inválidos.'}, status=400)
+        n = int(self.headers.get('Content-Length') or 0)
+        if not 1 <= total <= 60 or not 0 <= idx < total or (total > 1 and not _UPLOAD_ID_RE.match(upload_id)):
+            return self.send_json({'error': 'bad_params', 'message': 'Parámetros inválidos.'}, status=400)
+        if n <= 0 or n > MAX_BATCH_BYTES:
+            return self.send_json({'error': 'bad_batch', 'message': 'Lote vacío o demasiado grande.'}, status=400)
+        body = self.rfile.read(n)
+        try:
+            batches = [body]
+            if total > 1:
+                got = _batch_put(upload_id, idx, total, body)
+                if idx < total - 1:
+                    return self.send_json({'success': True, 'partial': True, 'got': got, 'total': total})
+                if got != total:
+                    return self.send_json({'success': False, 'error': 'missing_batches',
+                                           'message': f'Llegaron {got} de {total} lotes. Vuelve a subir los reportes.'}, status=409)
+                batches = _batch_get_all(upload_id, total)
+                _batch_clear(upload_id)
+            auth.audit('import_direct', by=user.get('email'), country=countries.current(), batches=total)
+            return self.send_json(_import_clean(batches, force=get('force', '0') == '1', retrain=get('retrain', '0') == '1',
+                                                updated_by=user.get('email')))
+        except ValueError as e:
+            return self.send_json({'success': False, 'error': str(e), 'message': str(e)}, status=400)
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            return self.send_json({'success': False, 'error': str(e), 'message': str(e)}, status=500)
+
+    def _handle_retrain(self, user):
+        """POST /api/models/retrain — backtest completo de 12 meses con el último Distributor Performance cargado."""
+        try:
+            _sync_dp_cache_down()
+            res = processor.retrain_from_cache()
+            auth.audit('models_retrain', by=user.get('email'), country=countries.current())
+            return self.send_json({'success': True, **res})
+        except ValueError as e:
+            return self.send_json({'success': False, 'message': str(e)}, status=400)
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            return self.send_json({'success': False, 'message': str(e)}, status=500)
+
     def do_HEAD(self):
         parsed = self._normalize_vercel_path()
         if not self._gate(parsed, 'HEAD'):
@@ -927,7 +1113,23 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
 
         # Con MongoDB el dataset vive en la base (no en disco)
         if storage.enabled() and parsed.path in ('/data/dataset.json', '/api/dataset'):
+            q = parse_qs(parsed.query)
             try:
+                # Vercel tampoco deja RESPONDER más de 4,5 MB: los datasets grandes se bajan por partes (js/engine.js)
+                if q.get('part'):
+                    body = storage.dataset_part(int(q['part'][0]), (q.get('version') or [''])[0])
+                    if body is None:
+                        return self.send_json({'error': 'stale_version', 'message': 'El dataset cambió; recarga.'}, status=409)
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'application/octet-stream')
+                    self.send_header('Content-Length', str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                if q.get('parts'):
+                    m = storage.dataset_meta()
+                    if m and m.get('gzBytes', 0) > 4_000_000:
+                        return self.send_json({'multipart': True, 'parts': m['chunks'], 'version': m['version']})
                 gz = storage.dataset_gz()
             except Exception as e:
                 return self.send_json({'error': 'storage_error', 'message': str(e)}, status=503)
@@ -985,6 +1187,11 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
             auth.audit('upload', by=_u.get('email'), country=countries.current(), name=(parse_qs(parsed.query).get('name') or [''])[0][:120])
         if parsed.path == '/api/process':
             auth.audit('process', by=_u.get('email'), country=countries.current())
+
+        if parsed.path == '/api/import/direct':
+            return self._handle_direct_import(parsed, _u)
+        if parsed.path == '/api/models/retrain':
+            return self._handle_retrain(_u)
 
         if parsed.path == '/api/upload' and storage.enabled():
             return self._handle_chunk_upload(parsed)
@@ -1073,7 +1280,7 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
                     'activeMonth': result.get('activeMonth'),
                     'stats': result.get('stats'),
                     'targetFile': os.path.basename(target_f),
-                    'dpFile': os.path.basename(dp_f),
+                    'dpFile': os.path.basename(dp_f) if dp_f else ((result.get('dpCacheInfo') or {}).get('dpFile') or 'DP caché'),
                     'exportFile': result.get('exportFile'),
                     'warning': warning,
                     'message': f'¡Procesado con éxito en {total_t} segundos!'

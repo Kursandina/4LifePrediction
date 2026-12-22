@@ -124,22 +124,7 @@ async function iaProcess(force, host) {
       res = st.result || {};
       warning = st.warning || null;
     }
-    await store.loadFromServerDataset(true);
-    iaRefreshCoverage();
-    IA.status = null;
-    iaPaint(host, `<div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
-        <div><div style="font-weight:800; color:var(--success);">✅ ${iaL('Listo en', 'Done in')} ${res.seconds}s · ${iaL('mes', 'month')} <strong>${iaEsc(iaMonthName(res.activeMonth))}</strong></div>
-          <div style="font-size:0.78rem; color:var(--text-secondary); margin-top:2px;">${store.affiliates.length.toLocaleString('es-CO')} ${iaL('afiliados cargados', 'affiliates loaded')} · ${iaEsc(res.targetFile)} + ${iaEsc(res.dpFile)}</div>
-          ${warning ? `<div style="margin-top:6px; font-size:0.78rem; color:var(--amber); font-weight:600;">⚠️ ${iaEsc(warning)}</div>` : ''}
-          ${res.exportFile ? `<div style="margin-top:8px; font-size:0.8rem;">📦 ${iaL('Archivo para subir a la nube', 'File to upload to the cloud')}: <strong>${iaEsc(res.exportFile)}</strong>
-            · <a href="${iaExportUrl()}" download="${iaEsc(res.exportFile)}">${iaL('Descargar', 'Download')}</a>
-            <span style="color:var(--text-muted);">(${iaL('también quedó en la carpeta exports/', 'also saved in the exports/ folder')})</span></div>` : ''}</div>
-        <div style="display:flex; gap:8px;"><button class="btn btn-primary btn-sm" onclick="navigateTo('dashboard')">📊 ${iaL('Ver Dashboard', 'Dashboard')}</button>
-          <button class="btn btn-secondary btn-sm" onclick="navigateTo('today')">✅ ${iaL('Qué hacer hoy', 'Today')}</button></div></div>`, warning ? 'warn' : 'ok');
-    if (btn) { btn.disabled = false; btn.innerHTML = `⚡ ${iaL('Procesar de nuevo', 'Process again')}`; }
-    renderSidebar(); renderHeader();
-    if (typeof pollServerStatus === 'function') pollServerStatus();
-    if (typeof showToast === 'function') showToast(iaL('Datos actualizados', 'Data updated'), 'success');
+    await iaDone(res, warning, host, btn);
     return true;
   } catch (e) {
     const net = e instanceof SyntaxError ? iaHttpError(500, '') : e instanceof TypeError ? iaL('No se pudo conectar con el servidor. Revisa tu internet y reintenta.', 'Could not reach the server. Check your connection and retry.') : e.message;
@@ -147,6 +132,26 @@ async function iaProcess(force, host) {
     if (btn) btn.disabled = false;
     return false;
   }
+}
+
+// Carga el dataset recién calculado y pinta el resultado
+async function iaDone(res, warning, host, btn) {
+  await store.loadFromServerDataset(true);
+  iaRefreshCoverage();
+  IA.status = null;
+  iaPaint(host, `<div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+      <div><div style="font-weight:800; color:var(--success);">✅ ${iaL('Listo en', 'Done in')} ${res.seconds}s · ${iaL('mes', 'month')} <strong>${iaEsc(iaMonthName(res.activeMonth))}</strong></div>
+        <div style="font-size:0.78rem; color:var(--text-secondary); margin-top:2px;">${store.affiliates.length.toLocaleString('es-CO')} ${iaL('afiliados cargados', 'affiliates loaded')} · ${iaEsc(res.targetFile)} + ${iaEsc(res.dpFile)}</div>
+        ${warning ? `<div style="margin-top:6px; font-size:0.78rem; color:var(--amber); font-weight:600;">⚠️ ${iaEsc(warning)}</div>` : ''}
+        ${res.exportFile ? `<div style="margin-top:8px; font-size:0.8rem;">📦 ${iaL('Archivo para subir a la nube', 'File to upload to the cloud')}: <strong>${iaEsc(res.exportFile)}</strong>
+          · <a href="${iaExportUrl()}" download="${iaEsc(res.exportFile)}">${iaL('Descargar', 'Download')}</a>
+          <span style="color:var(--text-muted);">(${iaL('también quedó en la carpeta exports/', 'also saved in the exports/ folder')})</span></div>` : ''}</div>
+      <div style="display:flex; gap:8px;"><button class="btn btn-primary btn-sm" onclick="navigateTo('dashboard')">📊 ${iaL('Ver Dashboard', 'Dashboard')}</button>
+        <button class="btn btn-secondary btn-sm" onclick="navigateTo('today')">✅ ${iaL('Qué hacer hoy', 'Today')}</button></div></div>`, warning ? 'warn' : 'ok');
+  if (btn) { btn.disabled = false; btn.innerHTML = `⚡ ${iaL('Procesar de nuevo', 'Process again')}`; }
+  renderSidebar(); renderHeader();
+  if (typeof pollServerStatus === 'function') pollServerStatus();
+  if (typeof showToast === 'function') showToast(iaL('Datos actualizados', 'Data updated'), 'success');
 }
 
 // Reemplaza al procesamiento síncrono anterior (el botón "Procesar Archivos del Mes")
@@ -248,12 +253,122 @@ async function iaUploadOne(file, onProgress, onStage) {
   });
 }
 
+// ───────────── Importación directa en la nube: el navegador limpia y comprime, el servidor solo calcula ─────────────
+function iaDirectEnabled() {
+  const cfg = typeof AUTH !== 'undefined' && AUTH.cfg;
+  return Boolean(cfg && (cfg.serverless || cfg.chunkedUpload)) && typeof Worker !== 'undefined'
+    && typeof CompressionStream !== 'undefined' && typeof DecompressionStream !== 'undefined';
+}
+
+function iaPrepareInWorker(files, onStage) {
+  return new Promise((resolve, reject) => {
+    const w = new Worker('js/csvworker.js?v=1');
+    const end = (fn, v) => { w.terminate(); fn(v); };
+    w.onmessage = ev => {
+      const m = ev.data;
+      if (m.type === 'stage') onStage(m);
+      else if (m.type === 'done') end(resolve, m);
+      else end(reject, new Error(m.message));
+    };
+    w.onerror = e => end(reject, new Error(e.message || 'No se pudo iniciar el lector de CSV'));
+    w.postMessage({ files });
+  });
+}
+
+// Devuelve la respuesta final del servidor. Los lotes intermedios se reintentan si falla la red.
+async function iaSendBatches(batches, force, onProgress) {
+  const id = (crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random().toString(36).slice(2, 12));
+  for (let i = 0; i < batches.length; i++) {
+    const last = i === batches.length - 1;
+    onProgress(i, last);
+    const url = `/api/import/direct?upload_id=${id}&batch_index=${i}&total_batches=${batches.length}${force ? '&force=1' : ''}`;
+    for (let attempt = 0; ; attempt++) {
+      let r;
+      try {
+        r = await fetch(url, { method: 'POST', body: batches[i], credentials: 'same-origin', headers: { 'Content-Type': 'application/gzip' } });
+      } catch (e) {
+        if (last || attempt === 2) throw new Error(iaL('Se perdió la conexión con el servidor. Reintenta.', 'Connection to the server was lost. Retry.'));
+        continue;
+      }
+      const d = await iaJson(r);
+      if (!r.ok || !d.success) throw new Error(d.message || d.error || iaHttpError(r.status, ''));
+      if (last) return d;
+      break;
+    }
+  }
+}
+
+async function iaSendDirect(force, host) {
+  const { batches, rows } = IA.prepared;
+  const mb = (batches.reduce((s, b) => s + b.byteLength, 0) / 1e6).toFixed(1);
+  const n = rows.toLocaleString('es-CO');
+  try {
+    const res = await iaSendBatches(batches, force, (i, last) => iaPaint(host, iaBar(
+      last ? `${iaL('Calculando en la nube', 'Computing in the cloud')} · ${n} ${iaL('filas', 'rows')} (${mb} MB)`
+        : `${iaL('Enviando lote', 'Sending batch')} ${i + 1}/${batches.length} · ${n} ${iaL('filas', 'rows')}`,
+      last ? 70 : 30 + 40 * i / batches.length)));
+    IA.prepared = null;
+    if (res.kind !== 'dp') await iaDone(res, res.warning || null, host, document.getElementById('btnProcessServer'));
+    return res;
+  } catch (e) {
+    const again = /forzar/i.test(e.message)
+      ? ` <button class="btn btn-secondary btn-sm" style="margin-left:8px;" onclick="iaSendDirect(true,'${host}')">${iaL('Procesar de todos modos', 'Process anyway')}</button>` : '';
+    iaPaint(host, `❌ ${iaEsc(e.message)}${again}`, 'err');
+    return null;
+  }
+}
+
+// true = ya se atendió; 'dp' = Performance guardado, falta el Target; false = usar la subida de archivos de siempre
+async function iaUploadDirect(files, host) {
+  if (!iaDirectEnabled() || files.some(f => /\.json(\.gz)?$/i.test(f.name))) return false;
+  let prep;
+  try {
+    const ready = [];
+    for (const f of files) {
+      if (/\.(xlsb|xlsx|xls)$/i.test(f.name)) iaPaint(host, iaBar(iaL('Convirtiendo', 'Converting') + ' ' + f.name, 5));
+      const c = /\.(csv|txt)(\.gz)?$/i.test(f.name) ? f : await prepararArchivoParaSubida(f);
+      if (!/\.(csv|txt)(\.gz)?$/i.test(c.name)) return false;
+      ready.push(c);
+    }
+    prep = await iaPrepareInWorker(ready, m => iaPaint(host, iaBar(
+      m.stage === 'gzip' ? iaL('Comprimiendo datos limpios', 'Compressing clean data') : iaL('Leyendo y limpiando', 'Reading and cleaning') + ' ' + m.name,
+      m.stage === 'gzip' ? 25 : 12)));
+    if (!prep.kinds.includes('dp')) {          // solo Target: hace falta un Performance ya guardado en la nube
+      const st = await iaFetchStatus(true);
+      if (!(st && st.dpCache && st.dpCache.exists)) return false;
+    }
+  } catch (e) {
+    console.warn('Importación directa no disponible, se sube el archivo completo:', e);
+    return false;
+  }
+  IA.prepared = prep;
+  const res = await iaSendDirect(false, host);
+  return res && res.kind === 'dp' ? 'dp' : true;
+}
+
+// Reentrenamiento completo (backtest de 12 meses): opcional, las cargas normales usan los coeficientes guardados
+async function iaRetrain(btn) {
+  const host = 'serverProcessStatus';
+  if (btn) btn.disabled = true;
+  iaPaint(host, iaBar(iaL('Reentrenando modelos con 12 meses de historial', 'Retraining models with 12 months of history'), 50));
+  try {
+    const r = await fetch('/api/models/retrain', { method: 'POST', credentials: 'same-origin' });
+    const d = await iaJson(r);
+    if (!r.ok || !d.success) throw new Error(d.message || 'Error');
+    iaPaint(host, `✅ ${iaL('Modelos reentrenados en', 'Models retrained in')} ${d.seconds}s · AUC ${iaEsc(d.auc == null ? '—' : d.auc)}. ${iaL('Se aplican desde la próxima carga de reportes.', 'They apply from the next report upload.')}`, 'ok');
+  } catch (e) { iaPaint(host, `❌ ${iaEsc(e.message)}`, 'err'); }
+  if (btn) btn.disabled = false;
+}
+
 async function iaUploadFiles(fileList, host) {
   host = host || 'serverProcessStatus';
   const files = [...fileList];
   if (!files.length) return;
   const got = {};
-  for (const f of files) {
+  const direct = await iaUploadDirect(files, host);
+  if (direct === true) return;
+  if (direct === 'dp') got.dp = 'direct';
+  for (const f of direct ? [] : files) {
     try {
       let label = iaL('Subiendo', 'Uploading') + ' ' + f.name;
       iaPaint(host, iaBar(label, 5));
