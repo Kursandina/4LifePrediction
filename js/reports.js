@@ -151,7 +151,8 @@ function rpTrend(timeline, goal) {
 }
 
 // ───────────── Reporte individual ─────────────
-function rpP(v) { return v == null ? '–' : Math.round(v) + '%'; }
+// Una probabilidad baja no es imposible: 0,3% se muestra como "<1%", no como "0%"
+function rpP(v) { return v == null ? '–' : v < 1 ? '&lt;1%' : Math.round(v) + '%'; }
 
 // Una tarjeta por rango: cumplimiento, probabilidad, tiempo y requisitos uno a uno
 function rpLadder(a) {
@@ -163,7 +164,7 @@ function rpLadder(a) {
       <td class="num" style="width:32mm">${f.met ? `<span class="good">${es ? 'Cumplido' : 'Met'}</span>` : `<span class="miss">${es ? 'Faltan' : 'Missing'} ${rpNum(rpGap(f))}</span>`}</td></tr>`).join('');
     return `<div class="step"><div class="sh"><div class="nm">${rpRankTag(s.rank)}<span class="tag">+${s.ahead}</span></div>
         ${rpBar(s.progress)}<b>${s.met} ${es ? 'de' : 'of'} ${s.total} · ${s.progress}%</b></div>
-      <div class="facts"><div><small>${es ? 'Este mes' : 'This month'}</small>${rpP(s.p['1'])}</div><div><small>${es ? 'En 3 meses' : '3 months'}</small>${rpP(s.p['3'])}</div>
+      <div class="facts"><div><small>${es ? 'En 1 mes' : '1 month'}</small>${rpP(s.p['1'])}</div><div><small>${es ? 'En 3 meses' : '3 months'}</small>${rpP(s.p['3'])}</div>
         <div><small>${es ? 'En 6 meses' : '6 months'}</small>${rpP(s.p['6'])}</div><div><small>${es ? 'Tiempo estimado' : 'Estimated time'}</small>${rpEsc(s.etaLabel || '–')}</div>
         <div><small>${es ? 'Dificultad' : 'Difficulty'}</small>${rpEsc(s.complexityLabel || '–')}</div></div>
       ${rows ? `<table class="t"><tbody>${rows}</tbody></table>` : ''}</div>`;
@@ -221,9 +222,10 @@ function rpAffiliateHtml(a) {
     ${!inT ? `<div class="info">${es ? 'No aparece en el Target Report del mes en curso, así que no hay cifras de este mes para medir los requisitos. Se muestra el último mes cerrado.' : 'Not in the current Target Report: showing the last closed month.'}</div>` : ''}
     ${measured ? `<div class="cols"><div><h2>${es ? `Lo que pide ${goal}` : `What ${goal} requires`}</h2>${reqs}</div>
       <div><h2>${es ? 'Tu plan' : 'Your plan'}</h2><ol class="plan">${actions.map(x => `<li>${x}</li>`).join('')}</ol>
-        ${fc ? `<h2>${es ? 'Probabilidad de lograrlo' : 'Likelihood'}</h2>${[['1', es ? 'Este mes' : 'This month'], ['3', es ? '3 meses' : '3 months'], ['6', es ? '6 meses' : '6 months']]
-          .map(([k, l]) => `<div class="prob"><span>${l}</span><div class="bar"><i style="width:${fc.probability[k] || 0}%; background:#4a2fd6"></i></div><b>${rpP(fc.probability[k])}</b></div>`).join('')}
-          <div style="color:#4c5372">${es ? 'A tu ritmo' : 'At your pace'}: <b>${rpEsc(fc.etaLabel || '—')}</b></div>` : ''}</div></div>` : ''}
+        ${fc ? `<h2>${es ? 'Probabilidad de lograrlo' : 'Likelihood'}</h2>${[['1', es ? '1 mes' : '1 month'], ['3', es ? '3 meses' : '3 months'], ['6', es ? '6 meses' : '6 months']]
+          .map(([k, l]) => `<div class="prob"><span>${l}</span><div class="bar"><i style="width:${Math.max(1.5, fc.probability[k] || 0)}%; background:#4a2fd6"></i></div><b>${rpP(fc.probability[k])}</b></div>`).join('')}
+          <div style="color:#4c5372">${es ? 'A tu ritmo' : 'At your pace'}: <b>${rpEsc(fc.etaLabel || '—')}</b></div>
+          ${(fc.probability['3'] || 0) < 5 && !allMet ? `<div style="color:#4c5372; margin-top:4px">${es ? 'Se calcula con tu ritmo de los últimos meses. Sube cuando avanzas en tu plan.' : 'Based on your recent pace. It rises as you progress on your plan.'}</div>` : ''}` : ''}</div></div>` : ''}
     <div class="keep">${tl.length > 1 ? `<h2>${es ? 'Tu evolución' : 'Your trend'}<small>${es ? 'LP de 3 niveles por mes' : '3-level LP per month'}</small></h2>${rpTrend(tl, lp3 ? lp3.required : 0)}` : ''}
     ${rpNote(es ? 'Cifras del Target Report del mes en curso y de los meses cerrados. Las probabilidades son estimaciones, no garantías.' : 'Figures from the current Target Report and closed months. Probabilities are estimates, not guarantees.')}</div>
     ${rpLadder(a)}`;

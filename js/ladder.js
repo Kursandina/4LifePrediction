@@ -50,7 +50,7 @@
   };
 
   const CX = { 1: '#16a34a', 2: '#65a30d', 3: '#d97706', 4: '#ea580c', 5: '#dc2626' };
-  const pc = v => (v == null ? '–' : Math.round(v) + '%');
+  const pc = v => (v == null ? '–' : v < 1 ? '&lt;1%' : Math.round(v) + '%');
   const pcol = v => (v >= 60 ? '#16a34a' : v >= 30 ? '#d97706' : '#dc2626');
   const fmt = n => Math.round(Number(n) || 0).toLocaleString('es-CO');
 
@@ -94,7 +94,7 @@
         <div class="lad-sep"></div>
         <div class="lad-sub">${es ? 'Probabilidad de lograrlo' : 'Probability'}</div>
         <div class="lad-probs">
-          <div><b style="color:${pcol(s.p['1'])}">${pc(s.p['1'])}</b><small>${es ? 'este mes' : '1 month'}</small></div>
+          <div><b style="color:${pcol(s.p['1'])}">${pc(s.p['1'])}</b><small>${es ? '1 mes' : '1 month'}</small></div>
           <div><b style="color:${pcol(p3)}">${pc(p3)}</b><small>${es ? '3 meses' : '3 months'}</small></div>
           <div><b style="color:${pcol(s.p['6'])}">${pc(s.p['6'])}</b><small>${es ? '6 meses' : '6 months'}</small></div></div>
         <div class="lad-meta">⏱️ ${s.etaLabel || '–'} · <span style="color:${cxc}; font-weight:700;">● ${es ? 'Dificultad' : 'Difficulty'}: ${s.complexityLabel || '–'}</span></div>
