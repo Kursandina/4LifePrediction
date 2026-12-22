@@ -40,7 +40,7 @@ function getRankName(rankId) {
 }
 
 function getGreeting() {
-  const hour = new Date().getHours();
+  const hour = bogNow().getHours();
   if (hour < 12) return t('greeting');
   if (hour < 18) return t('greetingAfternoon');
   return t('greetingEvening');
@@ -406,15 +406,16 @@ function renderHeader() {
         <span class="search-icon">${uiIcon('search', 16)}</span>
         <input type="search" placeholder="${t('search')}" id="globalSearch" value="${AppState.filters.search}" oninput="handleGlobalSearch(this.value)">
       </div>
+      <button class="header-btn search-open-btn" onclick="openSearchModal()" aria-label="${t('search')}" title="${t('search')}">${uiIcon('search', 17)}</button>
     </div>
     <div class="header-right">
       <button class="lang-toggle" id="langToggle" onclick="toggleLanguage()">
         ${uiIcon('globe', 15)} <span>${AppState.currentLang === 'es' ? 'EN' : 'ES'}</span>
       </button>
-      <button class="header-btn" onclick="toggleTheme()" title="Toggle Theme">
+      <button class="header-btn hide-on-phone" onclick="toggleTheme()" title="Toggle Theme">
         ${uiIcon(AppState.currentTheme === 'light' ? 'moon' : 'sun', 17)}
       </button>
-      <button class="header-btn" onclick="navigateTo('import')" title="${t('importData')}">
+      <button class="header-btn hide-on-phone" onclick="navigateTo('import')" title="${t('importData')}">
         ${uiIcon('import', 17)}
       </button>
       <div class="header-profile">
@@ -2481,7 +2482,7 @@ async function pollServerStatus() {
       const ds = data.dataset || {};
       if (ds.exists && ds.activeMonth) {
         const totalP = ds.stats && ds.stats.activeFilteredAffiliates ? Number(ds.stats.activeFilteredAffiliates).toLocaleString('es-CO') : '';
-        const whenTxt = ds.generatedAt ? new Date(ds.generatedAt).toLocaleString(es ? 'es-CO' : 'en-US', { dateStyle: 'medium', timeStyle: 'short' }) : '';
+        const whenTxt = ds.generatedAt ? bogFormat(ds.generatedAt, es ? 'es-CO' : 'en-US', { dateStyle: 'medium', timeStyle: 'short' }, Boolean(data.serverless) && !ds.importedFrom) : '';
         const whoTxt = ds.updatedBy ? (ds.updatedBy === 'local' ? (es ? 'equipo local' : 'local') : ds.updatedBy) : '';
         const srcTxt = ds.importedFrom || [ds.targetFile, ds.dpFile].filter(Boolean).join(' + ');
         const extra = [whenTxt, whoTxt ? `${es ? 'por' : 'by'} ${whoTxt}` : '', srcTxt].filter(Boolean).map(x => String(x).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))).join(' · ');
@@ -2672,7 +2673,7 @@ function processCsvFile(file) {
       }
 
       const monthInput = document.getElementById('importMonth');
-      const monthKey = monthInput ? monthInput.value : new Date().toISOString().slice(0, 7);
+      const monthKey = monthInput ? monthInput.value : bogToday().slice(0, 7);
 
       store.importMonthlyData(monthKey, affiliates);
 
@@ -2847,7 +2848,8 @@ function renderRankTrackChart() {
     // Rank icon + readable label below (wrap two-word Elite names cleanly)
     const rankLabel = getRankName(r.id);
     const words = rankLabel.split(' ');
-    svg += `<text x="${cx}" y="${height - 26}" text-anchor="middle" font-size="11">${r.icon}</text>`;
+    svg += r.id === 'affiliate' ? `<text x="${cx}" y="${height - 26}" text-anchor="middle" font-size="11">${r.icon}</text>`
+      : `<image href="/img/ranks/${r.id}.webp" x="${cx - 9}" y="${height - 41}" width="18" height="18"/>`;
     if (words.length > 1) {
       svg += `<text x="${cx}" y="${height - 14}" text-anchor="middle" fill="${textColor}" font-size="9" font-weight="600">${words[0]}<tspan x="${cx}" dy="10">${words.slice(1).join(' ')}</tspan></text>`;
     } else {
@@ -3062,6 +3064,87 @@ function handleGlobalSearch(query) {
   }, 140);
 }
 
+// ───────────── Buscador en pantallas pequeñas: ventana completa con resultados al escribir ─────────────
+const SEARCH_MODAL_MAX = 30;
+function searchModalEsc(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+
+function openSearchModal() {
+  if (document.getElementById('searchModal')) return;
+  const es = AppState.currentLang === 'es';
+  const m = document.createElement('div');
+  m.id = 'searchModal';
+  m.className = 'search-modal';
+  m.setAttribute('role', 'dialog');
+  m.setAttribute('aria-modal', 'true');
+  m.setAttribute('aria-label', es ? 'Buscar' : 'Search');
+  m.innerHTML = `<div class="search-modal-panel">
+      <form class="search-modal-bar">
+        <div class="header-search"><span class="search-icon">${uiIcon('search', 17)}</span>
+          <input type="search" id="searchModalInput" enterkeyhint="search" autocomplete="off" placeholder="${t('search')}"></div>
+        <button type="button" class="btn btn-ghost btn-sm" data-close>${es ? 'Cerrar' : 'Close'}</button>
+      </form>
+      <div class="search-modal-results" id="searchModalResults" aria-live="polite"></div></div>`;
+  document.body.appendChild(m);
+  const inp = m.querySelector('input');
+  let timer = null;
+  inp.value = AppState.filters.search || '';
+  inp.oninput = () => { clearTimeout(timer); timer = setTimeout(renderSearchModalResults, 120); };
+  m.querySelector('form').onsubmit = e => { e.preventDefault(); searchModalAll(); };
+  m.onclick = e => {
+    const row = e.target.closest('[data-id]');
+    if (row) { closeSearchModal(); navigateTo('affiliate-detail', row.dataset.id); }
+    else if (e.target === m || e.target.closest('[data-close]')) closeSearchModal();
+    else if (e.target.closest('[data-all]')) searchModalAll();
+  };
+  m.onkeydown = e => {
+    if (e.key === 'Escape') { closeSearchModal(); return; }
+    if (e.key !== 'Tab') return;                                  // el foco no sale de la ventana
+    const f = [...m.querySelectorAll('input, button')], first = f[0], last = f[f.length - 1];
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  };
+  inp.focus();
+  inp.select();
+  renderSearchModalResults();
+}
+function closeSearchModal() {
+  const m = document.getElementById('searchModal');
+  if (!m) return;
+  m.remove();
+  const b = document.querySelector('.search-open-btn');
+  if (b) b.focus();
+}
+function searchModalAll() {
+  const q = document.getElementById('searchModalInput').value.trim();
+  if (!q) return;
+  closeSearchModal();
+  AppState.filters.search = q;
+  AppState.filters.page = 1;
+  navigateTo('affiliates');
+}
+function renderSearchModalResults() {
+  const box = document.getElementById('searchModalResults');
+  if (!box) return;
+  const es = AppState.currentLang === 'es';
+  const q = document.getElementById('searchModalInput').value.trim().toLowerCase();
+  const msg = txt => { box.innerHTML = `<p class="search-modal-msg">${txt}</p>`; };
+  if (q.length < 2) return msg(es ? 'Escribe al menos 2 letras del nombre, el ID o el matriculador.' : 'Type at least 2 characters of the name, ID or enroller.');
+  const found = [];
+  let more = false;
+  for (const a of store.affiliates) {
+    if (!(a._q || `${a.name} ${a.id} ${a.leaderName || ''}`.toLowerCase()).includes(q)) continue;
+    if (found.length === SEARCH_MODAL_MAX) { more = true; break; }
+    found.push(a);
+  }
+  if (!found.length) return msg(es ? 'Sin resultados. Revisa la escritura o prueba con el ID.' : 'No results. Check the spelling or try the ID.');
+  box.innerHTML = found.map(a => {
+    const rank = RANKS.find(r => r.id === (a.highestRank || a.rankId)) || RANKS[0];
+    return `<button type="button" class="search-modal-row" data-id="${searchModalEsc(a.id)}">
+      <span class="spark-avatar" style="background:${rank.color}">${searchModalEsc((a.name || '?').charAt(0))}</span>
+      <span class="search-modal-text"><strong>${searchModalEsc(a.name)}</strong><small>ID ${searchModalEsc(a.id)} · ${getRankName(rank.id)}${a.leaderName ? ' · ' + searchModalEsc(a.leaderName) : ''}</small></span></button>`;
+  }).join('') + (more ? `<button type="button" class="btn btn-secondary btn-sm" data-all style="margin:10px auto; display:block;">${es ? 'Ver todos los resultados' : 'See all results'}</button>` : '');
+}
+
 function toggleMobileSidebar(forceState = null) {
   const sidebar = document.getElementById('sidebar');
   const backdrop = document.getElementById('sidebarBackdrop');
@@ -3112,7 +3195,7 @@ function exportData() {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `4Life_Affiliates_${new Date().toISOString().slice(0, 10)}.csv`;
+  a.download = `4Life_Affiliates_${bogToday()}.csv`;
   a.click();
   URL.revokeObjectURL(url);
 }
@@ -3160,7 +3243,7 @@ function buildEmailHTML(a) {
   const vp = typeof a.vp === 'number' ? a.vp.toLocaleString('es-CO') : (a.vp || 0);
   const lp3 = typeof a.lp3 === 'number' ? a.lp3.toLocaleString('es-CO') : (a.lp3 || 0);
 
-  const now = new Date();
+  const now = bogNow();
   const lastDay = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
   const monthsEs = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
   const monthName = monthsEs[now.getMonth()];
@@ -3352,7 +3435,7 @@ function buildEmailText(a) {
   const vp = typeof a.vp === 'number' ? a.vp.toLocaleString('es-CO') : (a.vp || 0);
   const lp3 = typeof a.lp3 === 'number' ? a.lp3.toLocaleString('es-CO') : (a.lp3 || 0);
 
-  const now = new Date();
+  const now = bogNow();
   const lastDay = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
   const monthsEs = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
   const monthName = monthsEs[now.getMonth()];
@@ -3888,7 +3971,7 @@ function downloadAllEmails() {
   }
 
   const fmtNum = n => typeof n === 'number' ? n.toLocaleString('es-CO', {maximumFractionDigits: 0}) : '0';
-  const now = new Date();
+  const now = bogNow();
   const lastDay = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
   const monthsEs = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
   const month = monthsEs[now.getMonth()];

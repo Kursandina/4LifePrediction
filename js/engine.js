@@ -58,7 +58,7 @@ const i18n = {
     ov: 'OV',
     ovFull: 'OV (Vol. Organizacional)',
     enrolled: 'Inscritos',
-    enrolledFull: 'Inscritos Frontales (100+ VP)',
+    enrolledFull: 'Inscritos Totales (100+ VP)',
     legs: 'Piernas',
     legsFull: 'Piernas Calificadas',
 
@@ -128,7 +128,7 @@ const i18n = {
     upline: 'Línea Ascendente',
     sponsor: 'Patrocinador',
     youBadge: 'TÚ',
-    frontline: 'Línea Frontal',
+    frontline: 'Inscritos Frontales (100+ VP)',
     legLabel: 'Pierna',
     threeLevelVol: 'Volumen de Tres Niveles',
     downline: 'Línea Descendente',
@@ -317,7 +317,7 @@ const i18n = {
     upline: 'Upline',
     sponsor: 'Sponsor',
     youBadge: 'YOU',
-    frontline: 'Frontline',
+    frontline: 'Frontline Enrollees (100+ PV)',
     legLabel: 'Leg',
     threeLevelVol: 'Three-Level Volume',
     downline: 'Downline',
@@ -748,6 +748,7 @@ class DataStore {
     this.forecastModel = data.forecastModel || null;
     this.network = data.network || null;
     this.coverage = data.coverage || null;
+    this.changes = data.changes || null;
     this.datasetMeta = {
       generatedAt: data.generatedAt,
       executionTimeSeconds: data.executionTimeSeconds,
@@ -1434,11 +1435,12 @@ class DataStore {
       if (p < 1) volumeMet = false;
       factors.push({ key: 'vp', name: 'vpFull', current: vpVal, required: req.vp, progress: p, met: p >= 1 });
     }
-    if (req.frontlineEnrolled > 0 && req.frontlineEnrolled !== req.enrolled) {
+    if (req.frontlineEnrolled > 0) {
       const p = Math.min(frontVal / req.frontlineEnrolled, 1);
       factors.push({ key: 'front', name: 'frontline', current: frontVal, required: req.frontlineEnrolled, progress: p, met: p >= 1 });
     }
-    if (req.enrolled > 0) {
+    // Si pide los mismos totales que frontales, basta el frontal (todo frontal cuenta como inscrito)
+    if (req.enrolled > (req.frontlineEnrolled || 0)) {
       const p = Math.min(enrVal / req.enrolled, 1);
       factors.push({ key: 'enrolled', name: 'enrolledFull', current: enrVal, required: req.enrolled, progress: p, met: p >= 1 });
     }

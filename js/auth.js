@@ -141,7 +141,7 @@ async function auRenderAccess() {
           <option value="v" selected>${auL('Todos los países: solo ver', 'All countries: view only')}</option>
           <option value="e">${auL('Todos los países: ver y editar', 'All countries: view & edit')}</option></select></div>
         <div style="display:grid; grid-template-columns:repeat(auto-fill,minmax(230px,1fr)); gap:6px 16px;">
-          ${cl.map(c => `<label style="display:flex; justify-content:space-between; gap:8px; align-items:center;"><span>${auEsc((c.flag || '') + ' ' + c.name)}</span>
+          ${cl.map(c => `<label style="display:flex; justify-content:space-between; gap:8px; align-items:center;"><span style="display:inline-flex; align-items:center; gap:7px;">${ctFlag(c, 13)}${auEsc(c.name)}</span>
             <select class="auC form-control" data-c="${auEsc(c.code)}" disabled style="max-width:120px; padding:2px 6px;">
               <option value="n">${auL('Sin acceso', 'No access')}</option><option value="v">${auL('Solo ver', 'View')}</option><option value="e">${auL('Editar', 'Edit')}</option></select></label>`).join('')}
         </div>
@@ -169,7 +169,7 @@ async function auRenderAccess() {
       <div class="card-header"><div class="card-title">🌎 ${auL('Países', 'Countries')} (${cl.length})</div></div>
       <table class="table" style="width:100%; font-size:0.85rem;">
         <thead><tr style="text-align:left;"><th>${auL('País', 'Country')}</th><th>${auL('Código', 'Code')}</th><th>${auL('Moneda', 'Currency')}</th><th>${auL('Mapa', 'Map')}</th></tr></thead>
-        <tbody>${cl.map(c => `<tr><td>${auEsc((c.flag || '') + ' ' + c.name)}</td><td>${auEsc(c.code)}</td><td>${auEsc(c.currency || '')}</td><td>${c.geo ? '✅' : '—'}</td></tr>`).join('')}</tbody>
+        <tbody>${cl.map(c => `<tr><td><span style="display:inline-flex; align-items:center; gap:8px;">${ctFlag(c, 14)}${auEsc(c.name)}</span></td><td>${auEsc(c.code)}</td><td>${auEsc(c.currency || '')}</td><td>${c.geo ? '✅' : '—'}</td></tr>`).join('')}</tbody>
       </table>
       <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-top:14px;">
         <input id="auCCode" class="form-control" style="max-width:90px;" maxlength="2" placeholder="EC" title="ISO 3166-1 (2 letras)">

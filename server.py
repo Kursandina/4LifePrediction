@@ -18,6 +18,9 @@ from urllib.parse import urlparse, parse_qs, urlencode, unquote
 # Asegurar directorio de trabajo
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 os.chdir(BASE_DIR)
+import changes
+import clock
+import followups
 import storage
 DATA_DIR = storage.data_dir()
 UPLOADS_DIR = os.path.join(DATA_DIR, 'uploads')
@@ -243,7 +246,7 @@ def describe_candidates(c):
     for key, path in (('target', c.get('targetReport')), ('dp', c.get('distributorPerformance'))):
         if path and os.path.exists(path):
             m = os.path.getmtime(path)
-            out[key] = {'name': os.path.basename(path), 'modified': datetime.fromtimestamp(m).isoformat(timespec='seconds'),
+            out[key] = {'name': os.path.basename(path), 'modified': clock.from_timestamp(m).isoformat(timespec='seconds'),
                         'sizeMB': round(os.path.getsize(path) / 1e6, 1), 'newerThanDataset': m > ds_m + 5}
         else:
             out[key] = None
@@ -260,7 +263,7 @@ EXPORT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'exports')
 
 def export_name(code=None, day=None):
     """Nombre del dataset listo para enviar a la nube: dataset_<PAÍS>_<AAAA-MM-DD del día de carga>.json"""
-    return f'dataset_{(code or countries.current()).upper()}_{day or datetime.now().strftime("%Y-%m-%d")}.json'
+    return f'dataset_{(code or countries.current()).upper()}_{day or clock.now().strftime("%Y-%m-%d")}.json'
 
 
 def _export_dataset():
@@ -329,7 +332,7 @@ def _install_models(code, fm):
 
 
 MAX_UPLOAD_BYTES = 400 * 1024 * 1024
-_PROC = {'country': None, 'running': False, 'stage': '', 'pct': 0, 'result': None, 'error': None, 'startedAt': None, 'warning': None}
+_PROC = {'country': None, 'running': False, 'stage': '', 'pct': 0, 'result': None, 'error': None, 'startedAt': None, 'warning': None, 'check': None}
 _PROC_LOCK = threading.Lock()
 
 
@@ -380,7 +383,8 @@ def _before_process(need_dp_cache=True):
     """Con MongoDB: baja los snapshots previos (para medir precisión real) antes de procesar."""
     if storage.enabled():
         import snapshots
-        tasks = [lambda: storage.snapshots_down(snapshots.default_snap_dir())]
+        tasks = [lambda: storage.snapshots_down(snapshots.default_snap_dir()),
+                 storage.dataset_gz]                  # queda en caché para comparar con la carga anterior
         if need_dp_cache:
             tasks.append(_sync_dp_cache_down)
         _parallel(*tasks)
@@ -433,14 +437,16 @@ def _execute_process(target_f, dp_f, force=False, progress=None, updated_by=None
     target_data / dp_clean: reportes ya limpios enviados por el navegador (no se lee ningún archivo)."""
     t0 = time.time()
     _before_process(need_dp_cache=not dp_clean)
-    prev = get_cached_dataset_info()
+    previous = changes.load_previous(_dataset_file(), processor.RANK_BY_ID)
     target_data = target_data or _read_target(target_f)
-    new_month = target_data[0] if target_data else None
-    old_month = prev.get('activeMonth') if prev.get('exists') else None
-    if new_month and old_month and new_month < old_month and not force:
-        raise ValueError(f'El Target Report es de {new_month} y el dataset actual es de {old_month}. '
-                         f'Parece un archivo viejo; si es intencional, procésalo con "forzar".')
-    result = processor.run_integration(target_f, dp_f, progress=progress, target_data=target_data, dp_clean=dp_clean, retrain=retrain)
+    check = None
+    if target_data:
+        check = changes.review(previous, *target_data, processor.PARSE_STATS.get('target') or {})
+        if check['alerts'] and not force:
+            raise changes.NeedsConfirm(check)
+    result = processor.run_integration(target_f, dp_f, progress=progress, target_data=target_data, dp_clean=dp_clean, retrain=retrain,
+                                       previous=previous)
+    result['check'] = check
     _cached_info.clear()
     dp_name = os.path.basename(dp_f) if dp_f else ((result.get('dpCacheInfo') or {}).get('dpFile') or 'DP caché')
     _after_process(result, keep=(os.path.basename(dp_f),) if dp_f else (), meta_extra={
@@ -550,7 +556,7 @@ def _import_clean(batches, force=False, retrain=False, updated_by=None):
     return {'success': True, 'kind': 'full', 'executionTimeSeconds': total_t, 'seconds': round(total_t, 1),
             'activeMonth': result.get('activeMonth'), 'stats': result.get('stats'), 'targetFile': target_name,
             'dpFile': (result.get('dpCacheInfo') or {}).get('dpFile') or 'DP caché', 'exportFile': result.get('exportFile'),
-            'warning': warning}
+            'warning': warning, 'check': result.get('check')}
 
 
 def _run_process_thread(target_f, dp_f, force, country=None, updated_by=None):
@@ -564,8 +570,10 @@ def _run_process_thread(target_f, dp_f, force, country=None, updated_by=None):
         dp_name = os.path.basename(dp_f) if dp_f else ((result.get('dpCacheInfo') or {}).get('dpFile') or 'DP caché')
         _PROC.update({'country': countries.current(), 'result': {'activeMonth': result.get('activeMonth'), 'stats': result.get('stats'),
                                  'seconds': round(total_t, 1), 'targetFile': os.path.basename(target_f),
-                                 'dpFile': dp_name, 'exportFile': result.get('exportFile')},
+                                 'dpFile': dp_name, 'exportFile': result.get('exportFile'), 'check': result.get('check')},
                       'warning': warning, 'error': None, 'pct': 100, 'stage': 'Listo'})
+    except changes.NeedsConfirm as e:
+        _PROC.update({'error': str(e), 'check': e.check, 'result': None, 'stage': 'Por confirmar'})
     except Exception as e:
         import traceback
         traceback.print_exc()
@@ -851,6 +859,9 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
             return self.send_json({'success': False, 'error': 'server_error', 'message': str(e)}, status=500) or True
         return self.send_json({'error': 'not_found'}, status=404) or True
 
+    def log_date_time_string(self):
+        return clock.stamp()
+
     def log_message(self, format, *args):
         sys.stdout.write(f"[{self.log_date_time_string()}] {format % args}\n")
         sys.stdout.flush()
@@ -1027,6 +1038,8 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
             auth.audit('import_direct', by=user.get('email'), country=countries.current(), batches=total)
             return self.send_json(_import_clean(batches, force=get('force', '0') == '1', retrain=get('retrain', '0') == '1',
                                                 updated_by=user.get('email')))
+        except changes.NeedsConfirm as e:
+            return self.send_json({'success': False, 'error': str(e), 'message': str(e), 'check': e.check}, status=409)
         except ValueError as e:
             return self.send_json({'success': False, 'error': str(e), 'message': str(e)}, status=400)
         except Exception as e:
@@ -1048,6 +1061,21 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
             traceback.print_exc()
             return self.send_json({'success': False, 'message': str(e)}, status=500)
 
+    def _handle_followups(self, method, parsed):
+        """GET ?month=AAAA-MM · POST {month, id, type, status, note}. Lo usa todo el que puede ver el país, no solo quien edita."""
+        try:
+            if method == 'GET':
+                return self.send_json({'items': followups.for_month((parse_qs(parsed.query).get('month') or [''])[0])})
+            if not auth.auth_enabled() and not self._is_local_request():
+                return self.send_json({'error': 'forbidden', 'message': 'No permitido.'}, status=403)
+            key, rec = followups.save(json.loads(self._read_body(10_000) or 'null'), (self._user() or {}).get('email'))
+            return self.send_json({'key': key, 'item': rec})
+        except ValueError as e:
+            return self.send_json({'error': 'bad_request', 'message': str(e)}, status=400)
+        except Exception as e:
+            print(f'[seguimiento] {type(e).__name__}: {e}')
+            return self.send_json({'error': 'storage_error', 'message': 'No se pudo acceder al seguimiento. Reintenta.'}, status=503)
+
     def do_HEAD(self):
         parsed = self._normalize_vercel_path()
         if not self._gate(parsed, 'HEAD'):
@@ -1063,6 +1091,9 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
         if self._handle_email_api('GET', parsed):
             return
         
+        if parsed.path == '/api/followups':
+            return self._handle_followups('GET', parsed)
+
         # Endpoint de estado del dataset y archivos detectados
         if parsed.path == '/api/status':
             candidates = find_candidate_files()
@@ -1188,6 +1219,8 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
         if parsed.path == '/api/process':
             auth.audit('process', by=_u.get('email'), country=countries.current())
 
+        if parsed.path == '/api/followups':
+            return self._handle_followups('POST', parsed)
         if parsed.path == '/api/import/direct':
             return self._handle_direct_import(parsed, _u)
         if parsed.path == '/api/models/retrain':
@@ -1250,7 +1283,7 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
                     return self.send_json({'started': False, 'running': True, 'message': 'Ya hay un procesamiento en curso' +
                                            (f" ({_PROC.get('country')})" if _PROC.get('country') else '') + '.'}, status=409)
                 _PROC.update({'country': countries.current(), 'running': True, 'stage': 'Iniciando', 'pct': 1, 'result': None, 'error': None,
-                              'warning': None, 'startedAt': time.time()})
+                              'warning': None, 'check': None, 'startedAt': time.time()})
             force = (parse_qs(parsed.query).get('force') or ['0'])[0] == '1'
             threading.Thread(target=_run_process_thread, args=(target_f, dp_f, force, countries.current(), _u.get('email')), daemon=True).start()
             return self.send_json({'started': True}, status=202)
@@ -1283,8 +1316,11 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
                     'dpFile': os.path.basename(dp_f) if dp_f else ((result.get('dpCacheInfo') or {}).get('dpFile') or 'DP caché'),
                     'exportFile': result.get('exportFile'),
                     'warning': warning,
+                    'check': result.get('check'),
                     'message': f'¡Procesado con éxito en {total_t} segundos!'
                 })
+            except changes.NeedsConfirm as e:
+                return self.send_json({'success': False, 'error': str(e), 'message': str(e), 'check': e.check}, status=409)
             except Exception as e:
                 import traceback
                 traceback.print_exc()
@@ -1305,7 +1341,7 @@ def _scheduler_loop():
         try:
             cfg = mailer.load_config()
             sch = cfg.get('schedule', {})
-            now = datetime.now()
+            now = clock.now()
             if sch.get('enabled') and now.strftime('%H:%M') == sch.get('time', '09:00') \
                     and now.day in sch.get('daysOfMonth', []):
                 state = {}

@@ -201,7 +201,7 @@ function parseTargetReport(arrayBuffer, forceMonthKey) {
   }
   if (!monthKey) {
     // Usar mes actual como fallback
-    const now = new Date();
+    const now = bogNow();
     monthKey = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}`;
   }
 

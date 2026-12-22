@@ -7,7 +7,7 @@ const IA = { status: null, lastCheck: 0, polling: false };
 
 function iaL(es, en) { return AppState.currentLang === 'es' ? es : en; }
 function iaEsc(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
-function iaNowKey() { return new Date().toISOString().slice(0, 7); }
+function iaNowKey() { return bogToday().slice(0, 7); }
 function iaMonthName(m) { try { return formatMonthLong(m); } catch (e) { return m; } }
 
 async function iaFetchStatus(force) {
@@ -76,6 +76,35 @@ async function iaJson(r) {
 
 function iaExportUrl() { return '/api/dataset/export' + (typeof CT !== 'undefined' && CT.code ? '?country=' + encodeURIComponent(CT.code) : ''); }
 
+// ───────────── Validación previa (changes.review en el servidor) ─────────────
+function iaCheckHtml(c) {
+  if (!c) return '';
+  const n = v => Number(v || 0).toLocaleString('es-CO'), p = c.prev;
+  const row = (label, now, before) => `<tr><td style="padding:3px 14px 3px 0; color:var(--text-muted);">${label}</td>
+    <td style="padding:3px 14px 3px 0; font-weight:700;">${now}</td>${p ? `<td style="padding:3px 0; color:var(--text-secondary);">${before}</td>` : ''}</tr>`;
+  return `<table style="font-size:0.78rem; margin-top:8px; border-collapse:collapse;">
+    <tr style="text-align:left; font-size:0.72rem; color:var(--text-muted);"><th></th><th style="padding-right:14px;">${iaL('Este reporte', 'This report')}</th>${p ? `<th>${iaL('Carga anterior', 'Previous upload')}</th>` : ''}</tr>
+    ${row(iaL('Mes', 'Month'), iaEsc(iaMonthName(c.month)), p ? iaEsc(iaMonthName(p.month)) : '')}
+    ${row(iaL('Personas en el Target', 'People in Target'), n(c.people), p ? n(p.people) : '')}
+    ${row(iaL('VP total', 'Total PV'), n(c.vp), p ? n(p.vp) : '')}
+    ${row(iaL('Con 100 VP o más', 'With 100+ PV'), n(c.active), p ? n(p.active) : '')}
+    ${c.skipped ? row(iaL('Filas descartadas', 'Discarded rows'), `${n(c.skipped)} / ${n(c.rows)}`, '') : ''}</table>`;
+}
+
+// Datos sospechosos: no se procesa nada hasta que el usuario lo confirme
+function iaPaintConfirm(host, check, retry) {
+  iaPaint(host, `<div style="font-weight:800; color:var(--amber);">⚠️ ${iaL('Revisa el reporte antes de procesarlo', 'Review the report before processing')}</div>
+    <ul style="margin:6px 0 0; padding-left:18px; font-size:0.82rem;">${check.alerts.map(a => `<li>${iaEsc(a)}</li>`).join('')}</ul>
+    ${iaCheckHtml(check)}
+    <div style="font-size:0.75rem; color:var(--text-muted); margin-top:6px;">${iaL('Tus datos actuales no se han tocado.', 'Your current data has not been touched.')}</div>
+    <div style="display:flex; gap:8px; margin-top:10px; flex-wrap:wrap;"><button class="btn btn-secondary btn-sm" onclick="${retry}">${iaL('Procesar de todos modos', 'Process anyway')}</button>
+      <button class="btn btn-ghost btn-sm" onclick="iaCancel('${host}')">${iaL('Cancelar', 'Cancel')}</button></div>`, 'warn');
+}
+function iaCancel(host) {
+  IA.prepared = null;
+  iaPaint(host, iaL('Carga cancelada: se conservan los datos anteriores.', 'Upload cancelled: previous data kept.'));
+}
+
 // ───────────── Procesar (en segundo plano en local, síncrono en Vercel serverless) ─────────────
 async function iaProcess(force, host) {
   host = host || 'serverProcessStatus';
@@ -89,6 +118,11 @@ async function iaProcess(force, host) {
     if (isServerless) {
       const r = await fetch('/api/process' + (force ? '?force=1' : ''), { method: 'POST', credentials: 'same-origin' });
       const d = await iaJson(r);
+      if (d.check && !d.success) {
+        iaPaintConfirm(host, d.check, `iaProcess(true,'${host}')`);
+        if (btn) btn.disabled = false;
+        return false;
+      }
       if (!r.ok || !d.success) {
         const msg = d.error || d.message || 'No se pudo procesar';
         const canForce = /forzar/i.test(msg);
@@ -96,7 +130,7 @@ async function iaProcess(force, host) {
         if (btn) btn.disabled = false;
         return false;
       }
-      res = { activeMonth: d.activeMonth, seconds: d.seconds || d.executionTimeSeconds, targetFile: d.targetFile, dpFile: d.dpFile, exportFile: d.exportFile };
+      res = { activeMonth: d.activeMonth, seconds: d.seconds || d.executionTimeSeconds, targetFile: d.targetFile, dpFile: d.dpFile, exportFile: d.exportFile, check: d.check };
       warning = d.warning || null;
     } else {
       const r = await fetch('/api/process?async=1' + (force ? '&force=1' : ''), { method: 'POST', credentials: 'same-origin' });
@@ -115,6 +149,11 @@ async function iaProcess(force, host) {
         if (st.running) iaPaint(host, iaBar(st.stage, st.pct));
       } while (st.running);
 
+      if (st.error && st.check) {
+        iaPaintConfirm(host, st.check, `iaProcess(true,'${host}')`);
+        if (btn) btn.disabled = false;
+        return false;
+      }
       if (st.error) {
         const canForce = /forzar/i.test(st.error);
         iaPaint(host, `❌ ${iaEsc(st.error)}${canForce ? ` <button class="btn btn-secondary btn-sm" style="margin-left:8px;" onclick="iaProcess(true,'${host}')">${iaL('Procesar de todos modos', 'Process anyway')}</button>` : ''}`, 'err');
@@ -139,9 +178,12 @@ async function iaDone(res, warning, host, btn) {
   await store.loadFromServerDataset(true);
   iaRefreshCoverage();
   IA.status = null;
+  const nChanges = typeof dbChangeKeys === 'function' ? dbChangeKeys().reduce((s, k) => s + store.changes.counts[k], 0) : 0;
   iaPaint(host, `<div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
       <div><div style="font-weight:800; color:var(--success);">✅ ${iaL('Listo en', 'Done in')} ${res.seconds}s · ${iaL('mes', 'month')} <strong>${iaEsc(iaMonthName(res.activeMonth))}</strong></div>
         <div style="font-size:0.78rem; color:var(--text-secondary); margin-top:2px;">${store.affiliates.length.toLocaleString('es-CO')} ${iaL('afiliados cargados', 'affiliates loaded')} · ${iaEsc(res.targetFile)} + ${iaEsc(res.dpFile)}</div>
+        ${iaCheckHtml(res.check)}
+        ${nChanges ? `<div style="margin-top:6px; font-size:0.8rem;">🔄 ${nChanges.toLocaleString('es-CO')} ${iaL('cambios desde la carga anterior: míralos en el Dashboard.', 'changes since the previous upload: see them on the Dashboard.')}</div>` : ''}
         ${warning ? `<div style="margin-top:6px; font-size:0.78rem; color:var(--amber); font-weight:600;">⚠️ ${iaEsc(warning)}</div>` : ''}
         ${res.exportFile ? `<div style="margin-top:8px; font-size:0.8rem;">📦 ${iaL('Archivo para subir a la nube', 'File to upload to the cloud')}: <strong>${iaEsc(res.exportFile)}</strong>
           · <a href="${iaExportUrl()}" download="${iaEsc(res.exportFile)}">${iaL('Descargar', 'Download')}</a>
@@ -262,7 +304,7 @@ function iaDirectEnabled() {
 
 function iaPrepareInWorker(files, onStage) {
   return new Promise((resolve, reject) => {
-    const w = new Worker('js/csvworker.js?v=1');
+    const w = new Worker('js/csvworker.js?v=2');
     const end = (fn, v) => { w.terminate(); fn(v); };
     w.onmessage = ev => {
       const m = ev.data;
@@ -291,7 +333,7 @@ async function iaSendBatches(batches, force, onProgress) {
         continue;
       }
       const d = await iaJson(r);
-      if (!r.ok || !d.success) throw new Error(d.message || d.error || iaHttpError(r.status, ''));
+      if (!r.ok || !d.success) throw Object.assign(new Error(d.message || d.error || iaHttpError(r.status, '')), { check: d.check });
       if (last) return d;
       break;
     }
@@ -311,9 +353,8 @@ async function iaSendDirect(force, host) {
     if (res.kind !== 'dp') await iaDone(res, res.warning || null, host, document.getElementById('btnProcessServer'));
     return res;
   } catch (e) {
-    const again = /forzar/i.test(e.message)
-      ? ` <button class="btn btn-secondary btn-sm" style="margin-left:8px;" onclick="iaSendDirect(true,'${host}')">${iaL('Procesar de todos modos', 'Process anyway')}</button>` : '';
-    iaPaint(host, `❌ ${iaEsc(e.message)}${again}`, 'err');
+    if (e.check) iaPaintConfirm(host, e.check, `iaSendDirect(true,'${host}')`);
+    else iaPaint(host, `❌ ${iaEsc(e.message)}`, 'err');
     return null;
   }
 }

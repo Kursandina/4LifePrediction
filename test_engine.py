@@ -6,6 +6,7 @@ import copy
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 import csv
 import churn
@@ -207,6 +208,9 @@ class PipelineTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         d = self.tmp.name
+        env = mock.patch.dict(os.environ, {'FOURLIFE_DATA_DIR': d})        # sin esto, el caché de prueba caía en data/
+        env.start()
+        self.addCleanup(env.stop)
         self._orig = (processor.OUTPUT_FILE, snapshots.SNAP_DIR)
         processor.OUTPUT_FILE = os.path.join(d, 'dataset.json')
         snapshots.SNAP_DIR = os.path.join(d, 'snapshots')
@@ -1148,6 +1152,123 @@ class MultiCountryTests(unittest.TestCase):
             storage.set_database(None)
 
 
+class BogotaTimeTests(unittest.TestCase):
+    def test_server_time_is_bogota(self):
+        import time
+        from datetime import datetime, timezone
+        import clock
+        inst = datetime(2027, 1, 1, 3, 30, tzinfo=timezone.utc).timestamp()      # en UTC ya es enero; en Bogotá, 31 de diciembre
+        self.assertEqual(clock.from_timestamp(inst).isoformat(), '2026-12-31T22:30:00-05:00')
+        self.assertTrue(clock.iso().endswith('-05:00'))
+        self.assertLess(abs(datetime.fromisoformat(clock.iso()).timestamp() - time.time()), 2)
+
+
+class ChangesTests(unittest.TestCase):
+    """Validación previa y "qué cambió" entre cargas."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self._orig = (processor.OUTPUT_FILE, snapshots.SNAP_DIR, processor.MODEL_CACHE_PATH)
+        self._env = os.environ.pop('FOURLIFE_DATA_DIR', None)
+        os.environ['FOURLIFE_DATA_DIR'] = self.tmp.name
+        processor.OUTPUT_FILE = os.path.join(self.tmp.name, 'dataset.json')
+        snapshots.SNAP_DIR = os.path.join(self.tmp.name, 'snapshots')
+        processor.MODEL_CACHE_PATH = os.path.join(self.tmp.name, 'models.json')
+
+    def tearDown(self):
+        processor.OUTPUT_FILE, snapshots.SNAP_DIR, processor.MODEL_CACHE_PATH = self._orig
+        os.environ.pop('FOURLIFE_DATA_DIR')
+        if self._env is not None:
+            os.environ['FOURLIFE_DATA_DIR'] = self._env
+        self.tmp.cleanup()
+
+    def load(self, people, n):
+        import contextlib
+        import io
+        with contextlib.redirect_stdout(io.StringIO()):
+            return processor.run_integration(*write_reports(self.tmp.name, people, n))['changes']
+
+    def test_changes_between_uploads(self):
+        import copy
+        people = random_people(200)
+        self.assertIsNone(self.load(people, 100))                       # primera carga: nada con qué comparar
+        import json
+        with open(processor.OUTPUT_FILE, encoding='utf-8') as f:
+            back = processor.hydrate_dataset(json.load(f))['affiliates']
+        evals = [x['advancementEval'] for x in back if x['inTargetReport']]
+        self.assertTrue(all('progress' in e for e in evals))            # la evaluación de avance no se pierde al empaquetar
+        self.assertTrue(any(e['progress'] > 0 for e in evals))
+        people[1]['vp'][0], people[2]['vp'][0], people[3]['high'] = 0, 250, 'Associate'
+        base = self.load(people, 100)
+        new = copy.deepcopy(people)
+        new[1]['vp'][0], new[2]['vp'][0], new[3]['high'] = 130, 60, 'Bronze'
+        new.append(dict(copy.deepcopy(people[0]), id='99999'))
+        new.insert(100, new.pop())                                      # persona nueva en el Target Report
+        c = self.load(new, 101)
+        self.assertEqual(c['lists']['activated'], [['1001', 0, 130]])
+        self.assertEqual(c['lists']['dropped'], [['1002', 250, 60]])
+        self.assertEqual(c['lists']['rankUp'], [['1003', 'associate', 'bronze']])
+        self.assertEqual([r[0] for r in c['lists']['new']], ['99999'])
+        self.assertEqual(c['counts']['stopped'], 0)                     # mismo mes cerrado
+        self.assertEqual(self.load(new, 101), c)                        # repetir la carga no borra la comparación
+        self.assertNotEqual(base, c)
+
+    def test_stopped_only_when_a_new_month_closes(self):
+        import changes
+        P = lambda *a: changes.Person(processor.RANK_BY_ID['builder']['order'], *a[1:])
+        prev = {'month': '2026-11', 'lastClosed': '2026-10', 'generatedAt': 'x', 'changes': None,
+                'people': {'1': P(1, 'builder', None, False), '2': P(1, 'builder', None, False)}}
+        affs = [{'id': i, 'rankId': 'builder', 'highestRank': 'builder', 'vp': now, 'history': [{'vp': now}, {'vp': 120, 'ov': 5}]}
+                for i, now in (('1', 0), ('2', 100))]
+        c = changes.diff(prev, '2026-12', '2026-11', affs, processor.RANK_BY_ID)
+        self.assertEqual(c['lists']['stopped'], [['1', 120, 0]])
+        self.assertEqual(changes.diff(prev, '2026-11', '2026-10', affs, processor.RANK_BY_ID), None)
+        self.assertIsNone(changes.diff(prev, '2026-09', '2026-08', affs, processor.RANK_BY_ID))
+
+    def test_review_flags_only_suspicious_reports(self):
+        import changes
+        people = lambda n, vp=100, start=0, ov=500: [{'id': str(start + i), 'vp': vp, 'ov': ov} for i in range(n)]
+        prev = {'month': '2026-11', 'generatedAt': 'x', 'totals': changes._totals([100] * 200),
+                'people': {str(i): None for i in range(200)}}
+        alerts = lambda month, affs, prev=prev, **st: changes.review(prev, month, affs, {'rows': len(affs), 'skipped': 0, **st})['alerts']
+        self.assertEqual(alerts('2026-11', people(205, 110)), [])
+        self.assertEqual(alerts('2026-12', people(200, 5)), [])         # empieza el mes: es normal que el VP sea bajo
+        self.assertEqual(alerts('2026-11', people(200), None), [])      # primera carga
+        for bad in (('2026-10', people(200)), ('2026-11', people(60)), ('2026-11', people(200, 50)), ('2026-12', people(200, 5000)),
+                    ('2026-11', people(200, start=5000)), ('2026-11', people(200, ov=0))):
+            self.assertEqual(len(alerts(*bad)), 2 if len(bad[1]) == 60 else 1, bad[0])
+        self.assertEqual(len(alerts('2026-11', people(200), skipped=90)), 1)
+
+    def test_thousands_separator(self):
+        for s, v in (('1,234', 1234), ('1,234,567', 1234567), ('1.234.567', 1234567), ('12,5', 12.5), ('1.234', 1.234), ('0,125', .125)):
+            self.assertEqual(processor.clean_num(s), v, s)
+
+    def test_followups_shared_in_file_and_mongo(self):
+        import countries
+        import followups
+        import mongomock
+        import storage
+        mark = {'month': '2026-11', 'id': '77', 'type': 'churn', 'status': 'no_answer', 'note': ' llamar el lunes '}
+        for db in (None, mongomock.MongoClient().db):
+            storage.set_database(db)
+            try:
+                countries.set_current('CO')
+                followups.save(mark, 'ana@x.co')
+                key, rec = followups.save({**mark, 'status': 'committed', 'note': ''}, 'luis@x.co')
+                self.assertEqual(followups.for_month('2026-11'), {'77:churn': rec})
+                self.assertEqual((rec['status'], rec['by']), ('committed', 'luis@x.co'))
+                self.assertEqual([(r['by'], r['note']) for r in rec['log']], [('ana@x.co', 'llamar el lunes'), ('luis@x.co', '')])
+                self.assertEqual(followups.for_month('2026-12'), {})
+                countries.set_current('CA')
+                self.assertEqual(followups.for_month('2026-11'), {})     # cada país tiene lo suyo
+                for bad in ({'status': 'x'}, {'type': 'x'}, {'id': 'a:b'}, {'id': 7}, {'month': '2026-13'}, {'note': 3}):
+                    self.assertRaises(ValueError, followups.save, {**mark, **bad}, 'x')
+                self.assertRaises(ValueError, followups.save, None, 'x')
+            finally:
+                countries.set_current('CO')
+                storage.set_database(None)
+
+
 NODE_PREP = r"""
 const fs = require('fs'), vm = require('vm'), path = require('path');
 const [, , base, out, maxRows, maxBytes, ...files] = process.argv;
@@ -1321,6 +1442,7 @@ class DirectImportTests(unittest.TestCase):
         rows = [['Reporte', 'generado'], [], head,
                 ['', '77.0', '', 'Solo Nombre', 'diamante élite', 'Oro', '1,234.56', '1.234,56', ' 12,5 ', '3.0', '2', '1', 'BOG', '', '+57 1'],
                 ['', '5E3', 'Núñez, "Pepe"', '', 'x', '', 'abc', '-5', 'nan', '', '', '', '', '46022', ''],
+                ['', '78', 'Miles', '', '', '', '1,234', '1,234,567', '1.234.567', '', '', '', '', '', ''],
                 ['', '', 'Sin Id', '', '', '', '1', '1', '1', '1', '1', '', '', '', ''],
                 ['', '0', 'Cero', '', '', '', '1', '1', '1', '1', '1', '', '', '', ''],
                 ['', 'AB9', '', '', '', '', '1', '1', '1', '1', '1', '', '', '', ''],
@@ -1388,6 +1510,20 @@ class DirectImportTests(unittest.TestCase):
             one = self.batches(tp)                                                # solo Target: reutiliza el Performance
             st, r = self.quiet(self.post, port, '/api/import/direct', one[0])
             self.assertEqual((st, r.get('kind')), (200, 'full'), r)
+
+            # Reporte sospechoso: no toca nada hasta confirmarlo; y el seguimiento se comparte
+            half = self.batches(write_reports(tempfile.mkdtemp(dir=self.d), random_people(900), 100)[0])[0]
+            before = self.storage.dataset_meta()['version']
+            st, r = self.quiet(self.post, port, '/api/import/direct', half)
+            self.assertEqual((st, len(r['check']['alerts']) > 0, r['check']['prev']['people']), (409, True, 300))
+            self.assertEqual(self.storage.dataset_meta()['version'], before)
+            st, r = self.quiet(self.post, port, '/api/import/direct?force=1', half)
+            self.assertEqual((st, r['check']['people']), (200, 100))
+            mark = {'month': '2026-11', 'id': '1000', 'type': 'close', 'status': 'contacted'}
+            self.assertEqual(self.post(port, '/api/followups', json.dumps(mark).encode())[0], 200)
+            self.assertEqual(self.post(port, '/api/followups', b'{')[0], 400)
+            with urllib.request.urlopen(f'http://127.0.0.1:{port}/api/followups?month=2026-11') as f:
+                self.assertEqual(json.load(f)['items']['1000:close']['by'], 'local')
 
             for bad in (b'no es gzip', gzip.compress(b'{"v":1,"target":{"rows":[[1]]}}'), gzip.compress(b'[]'), one[0][:-20]):
                 self.assertEqual(self.quiet(self.post, port, '/api/import/direct', bad)[0], 400)

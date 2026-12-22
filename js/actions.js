@@ -13,13 +13,13 @@ function actEsc(v) {
   return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
-function actDaysLeft(now = new Date()) {
+function actDaysLeft(now = bogNow()) {
   const last = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
   return last - now.getDate();
 }
 
 function actMonthKey() {
-  return (store.activeMonth || new Date().toISOString().slice(0, 7));
+  return (store.activeMonth || bogToday().slice(0, 7));
 }
 
 function normalizePhoneCO(raw) {
@@ -169,6 +169,103 @@ function todayLoadDone() {
 function todaySaveDone(set) {
   try { localStorage.setItem('4life_today_done', JSON.stringify([...set].slice(-2000))); } catch (e) { /* sin almacenamiento */ }
 }
+// ───────────── Seguimiento compartido (/api/followups): lo que marca una persona lo ve todo el equipo ─────────────
+var FU_STATUS = {
+  contacted: { label: 'Contactado', color: 'var(--primary)', done: true },
+  committed: { label: 'Se comprometió', color: 'var(--success)', done: true },
+  no_answer: { label: 'No respondió', color: 'var(--amber)', done: false },
+  declined: { label: 'No le interesa', color: 'var(--danger)', done: true },
+};
+var FU = { scope: null, at: 0, items: {} };
+
+function fuScope() { return `${typeof CT !== 'undefined' ? CT.code : ''}:${actMonthKey()}`; }
+function fuShared() { return Boolean(store.isServerDataset); }           // el demo no se comparte
+function fuGet(id, type) {
+  const r = FU.scope === fuScope() ? FU.items[`${id}:${type}`] : null;
+  return r && FU_STATUS[r.status] ? r : null;
+}
+function fuWho(by) { return !by || by === 'local' ? 'equipo local' : String(by).split('@')[0]; }
+function fuWhen(at) { return bogFormat(at, 'es-CO', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }); }
+function fuHistory(r) {
+  return (r.log || []).map(l => `${fuWhen(l.at)} · ${fuWho(l.by)}: ${(FU_STATUS[l.status] || { label: 'Marca quitada' }).label}${l.note ? ` — ${l.note}` : ''}`).join('\n');
+}
+// Vuelve a pintar la página sin perder el lugar donde iba el usuario
+function todayRefresh() {
+  if (AppState.currentPage !== 'today') return;
+  const c = document.getElementById('contentArea'), y = c.scrollTop, w = window.scrollY;
+  navigateTo('today');
+  c.scrollTop = y;
+  window.scrollTo(0, w);
+}
+async function fuLoad() {
+  const scope = fuScope();
+  if (!fuShared() || (FU.scope === scope && Date.now() - FU.at < 15000)) return;
+  if (FU.scope !== scope) FU.items = {};
+  FU.scope = scope; FU.at = Date.now();
+  try {
+    const r = await fetch(`/api/followups?month=${actMonthKey()}`, { cache: 'no-store', credentials: 'same-origin' });
+    if (!r.ok) throw new Error(r.status);
+    const items = (await r.json()).items || {};
+    if (FU.scope !== scope || JSON.stringify(items) === JSON.stringify(FU.items)) return;
+    FU.items = items;
+    todayRefresh();
+  } catch (e) { console.warn('No se pudo leer el seguimiento del equipo:', e); }
+}
+async function fuSave(id, type, status, note) {
+  const scope = fuScope();
+  try {
+    const r = await fetch('/api/followups', {
+      method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ month: actMonthKey(), id: String(id), type, status, note: note || '' }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.message || 'No se pudo guardar');
+    if (FU.scope === scope) FU.items[d.key] = d.item;
+    const s = todayLoadDone();                             // marca antigua, solo de este navegador: ya la reemplaza la compartida
+    if (s.delete(`${actMonthKey()}:${id}:${type}`)) todaySaveDone(s);
+  } catch (e) {
+    showToast(`No se guardó el seguimiento: ${e instanceof TypeError ? 'sin conexión con el servidor' : e.message}`, 'error');
+  }
+  todayRefresh();
+}
+function fuPick(el) {
+  const { id, type } = el.dataset, cur = fuGet(id, type);
+  fuSave(id, type, el.value || 'pending', el.value && cur ? cur.note : '');
+}
+function fuNote(el) {
+  const { id, type } = el.dataset, cur = fuGet(id, type);
+  const note = prompt('Nota para el equipo (qué dijo, cuándo volver a llamar…):', cur ? cur.note : '');
+  if (note !== null) fuSave(id, type, cur ? cur.status : 'contacted', note);
+}
+function todayIsDone(t, legacy) {
+  const r = fuGet(t.aff.id, t.type);
+  return r ? FU_STATUS[r.status].done : legacy.has(todayDoneKey(t));
+}
+function fuCell(id, type, legacyDone) {
+  const r = fuGet(id, type), data = `data-id="${actEsc(id)}" data-type="${type}"`;
+  return `<div style="display:flex; gap:4px; align-items:center;">
+      <select class="fu-select" ${data} onchange="fuPick(this)" aria-label="Resultado del contacto" style="${r ? `color:${FU_STATUS[r.status].color}; font-weight:700;` : ''}">
+        <option value="">${!r && legacyDone ? 'Hecho (solo en este equipo)' : 'Sin contactar'}</option>
+        ${Object.keys(FU_STATUS).map(k => `<option value="${k}" ${r && r.status === k ? 'selected' : ''}>${FU_STATUS[k].label}</option>`).join('')}
+      </select>
+      <button class="btn btn-xs btn-ghost" ${data} onclick="fuNote(this)" title="${r && r.note ? 'Editar nota' : 'Agregar nota'}">📝</button>
+    </div>
+    ${r ? `<div title="${actEsc(fuHistory(r))}" style="font-size:0.7rem; color:var(--text-muted); margin-top:3px; white-space:normal; max-width:230px;">${actEsc(fuWho(r.by))} · ${actEsc(fuWhen(r.at))}${r.note ? `<div style="color:var(--text-secondary);">“${actEsc(r.note)}”</div>` : ''}</div>` : ''}`;
+}
+// Todo lo registrado en el mes, aunque la persona ya no necesite atención (p. ej. porque ya hizo su pedido)
+function fuTable(typeMeta) {
+  const byId = new Map(store.affiliates.map(a => [String(a.id), a]));
+  const recs = Object.entries(FU.items).filter(([, r]) => FU_STATUS[r.status]).sort((x, y) => (y[1].at || '').localeCompare(x[1].at || ''));
+  const rows = recs.slice(0, 300).map(([key, r]) => {
+    const [id, type] = key.split(':'), a = byId.get(id);
+    return `<tr><td><div class="user-name">${actEsc(a ? a.name : 'Fuera de los reportes actuales')}</div><div class="user-id">ID ${actEsc(id)}</div></td>
+      <td>${typeMeta[type] ? typeMeta[type].label : actEsc(type)}</td><td>${a && a.inTargetReport ? `${Math.round(a.vp || 0)} VP` : '—'}</td>
+      <td>${fuCell(id, type, false)}</td></tr>`;
+  }).join('');
+  return `<table class="data-table" style="min-width:680px;"><thead><tr><th>Afiliado</th><th>Motivo</th><th>VP del mes</th><th>Seguimiento</th></tr></thead>
+    <tbody>${rows || '<tr><td colspan="4" style="text-align:center; padding:32px; color:var(--text-muted);">Aún no hay contactos registrados este mes</td></tr>'}</tbody></table>`;
+}
+
 function todayToggleDone(key) {
   const s = todayLoadDone();
   if (s.has(key)) s.delete(key); else s.add(key);
@@ -184,7 +281,7 @@ function todayCopyMsg(id, type) {
 
 function todayCopyAll() {
   const done = todayLoadDone();
-  const list = computeTodayTasks().filter(t => !done.has(todayDoneKey(t))).slice(0, 40);
+  const list = computeTodayTasks().filter(t => !todayIsDone(t, done)).slice(0, 40);
   const txt = list.map(t => `${t.aff.name} (${t.aff.phone || 'sin teléfono'})\n${buildWhatsAppText(t.aff, t.type)}`).join('\n\n---\n\n');
   actCopy(txt, `${list.length} mensajes copiados`);
 }
@@ -195,14 +292,17 @@ function renderTodayPage() {
       <div class="empty-state"><div class="empty-icon">${uiIcon('today', 38)}</div><h3>${t('noData')}</h3><p>${t('noDataDesc')}</p>
       <button class="btn btn-primary" onclick="navigateTo('import')">${uiIcon('import', 16)} ${t('importData')}</button></div>`;
   }
+  fuLoad();
   const done = todayLoadDone();
   const all = computeTodayTasks();
+  const isDone = new Map(all.map(t => [t, todayIsDone(t, done)]));
   const counts = { close: 0, early_retention: 0, retention: 0, churn: 0 };
   all.forEach(t => { counts[t.type]++; });
   const f = AppState.todayFilter;
-  const list = all.filter(t => f === 'all' || t.type === f).slice(0, 60);
+  const list = all.filter(t => f === 'all' || t.type === f).sort((x, y) => isDone.get(x) - isDone.get(y)).slice(0, 60);
   const daysLeft = actDaysLeft();
-  const pending = all.filter(t => !done.has(todayDoneKey(t))).length;
+  const pending = all.filter(t => !isDone.get(t)).length;
+  const nContacts = FU.scope === fuScope() ? Object.values(FU.items).filter(r => FU_STATUS[r.status]).length : 0;
   const typeMeta = {
     close: { icon: uiIcon('trendUp', 13), label: 'Cierre de rango', color: 'var(--success)' },
     early_retention: { icon: uiIcon('clock', 13), label: '0 VP con racha', color: 'var(--amber)' },
@@ -211,9 +311,9 @@ function renderTodayPage() {
   };
 
   const rows = list.map((tk, i) => {
-    const a = tk.aff, m = typeMeta[tk.type], key = todayDoneKey(tk), isDone = done.has(key);
+    const a = tk.aff, m = typeMeta[tk.type], key = todayDoneKey(tk), tkDone = isDone.get(tk);
     const wa = waLinkFor(a, tk.type);
-    return `<tr style="${isDone ? 'opacity:.45;' : ''}">
+    return `<tr style="${tkDone ? 'opacity:.45;' : ''}">
       <td style="font-weight:700; color:var(--text-muted);">${i + 1}</td>
       <td style="min-width:190px;">
         <div class="user-name">${actEsc(a.name)}</div>
@@ -229,13 +329,14 @@ function renderTodayPage() {
              : `<button class="btn btn-xs btn-secondary" disabled title="Sin teléfono en los reportes">${uiIcon('message', 13)} Sin tel.</button>`}
         <button class="btn btn-xs btn-ghost" onclick="todayCopyMsg('${actEsc(a.id)}','${tk.type}')" title="Copiar mensaje">${uiIcon('copy', 14)}</button>
         <button class="btn btn-xs btn-ghost" onclick="navigateTo('affiliate-detail','${actEsc(a.id)}')" title="Ver perfil">${uiIcon('user', 14)}</button>
-        <button class="btn btn-xs ${isDone ? 'btn-secondary' : 'btn-ghost'}" onclick="todayToggleDone('${actEsc(key)}')" title="Marcar como hecho">${uiIcon(isDone ? 'undo' : 'check', 14)}</button>
-      </td></tr>`;
+      </td>
+      <td>${fuShared() ? fuCell(a.id, tk.type, tkDone)
+        : `<button class="btn btn-xs ${tkDone ? 'btn-secondary' : 'btn-ghost'}" onclick="todayToggleDone('${actEsc(key)}')" title="Marcar como hecho">${uiIcon(tkDone ? 'undo' : 'check', 14)}</button>`}</td></tr>`;
   }).join('');
 
   const chip = (k, label, n) => `<button class="btn btn-xs ${f === k ? 'btn-primary' : 'btn-secondary'}" onclick="todaySetFilter('${k}')">${label} (${n})</button>`;
   const dataMonth = actMonthKey();
-  const nowKey = new Date().toISOString().slice(0, 7);
+  const nowKey = bogToday().slice(0, 7);
   const stale = dataMonth < nowKey
     ? `<div class="card" style="padding:12px 18px; margin-bottom:14px; border-left:4px solid var(--amber); font-size:0.84rem;">⚠️ Estos datos son de <strong>${dataMonth}</strong> y ya estamos en ${nowKey}. Importa los reportes del mes actual para que las prioridades y los días al cierre sean correctos.</div>` : '';
   return `
@@ -251,21 +352,21 @@ function renderTodayPage() {
       </div>
     </div>
     <div class="card" style="padding:14px 20px; margin-bottom:16px; display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
-      ${chip('all', 'Todas', all.length)} ${chip('close', '🚀 Cierre de rango', counts.close)} ${chip('early_retention', '⏱️ 0 VP con racha', counts.early_retention)} ${chip('retention', '🛡️ Retención', counts.retention)} ${chip('churn', '⚠️ Riesgo de caída', counts.churn)}
+      ${chip('all', 'Todas', all.length)} ${chip('close', '🚀 Cierre de rango', counts.close)} ${chip('early_retention', '⏱️ 0 VP con racha', counts.early_retention)} ${chip('retention', '🛡️ Retención', counts.retention)} ${chip('churn', '⚠️ Riesgo de caída', counts.churn)} ${fuShared() ? chip('contacts', '📞 Contactos del equipo', nContacts) : ''}
       <span style="font-size:0.75rem; color:var(--text-muted); margin-left:auto;">Los teléfonos solo vienen en el Target Report; para el resto copia el mensaje y envíalo por el medio que uses.</span>
     </div>
     <div class="card" style="padding:0;">
-      <div class="table-scroll"><table class="data-table">
-        <thead><tr><th>#</th><th>Afiliado</th><th>Tipo</th><th>Motivo y acción</th><th>Contactar</th></tr></thead>
-        <tbody>${rows || `<tr><td colspan="5" style="text-align:center; padding:32px; color:var(--text-muted);">Nada urgente por ahora 🎉</td></tr>`}</tbody>
-      </table></div>
+      <div class="table-scroll">${f === 'contacts' && fuShared() ? fuTable(typeMeta) : `<table class="data-table">
+        <thead><tr><th>#</th><th>Afiliado</th><th>Tipo</th><th>Motivo y acción</th><th>Contactar</th><th>Seguimiento</th></tr></thead>
+        <tbody>${rows || `<tr><td colspan="6" style="text-align:center; padding:32px; color:var(--text-muted);">Nada urgente por ahora 🎉</td></tr>`}</tbody>
+      </table>`}</div>
     </div>`;
 }
 
 // ───────────── Exportación a Excel ─────────────
 function downloadRows(rows, sheetName, baseName) {
   if (!rows.length) { showToast('No hay datos para exportar', 'info'); return; }
-  const stamp = new Date().toISOString().slice(0, 10);
+  const stamp = bogToday();
   if (window.XLSX && XLSX.utils) {
     const ws = XLSX.utils.json_to_sheet(rows);
     ws['!cols'] = Object.keys(rows[0]).map(k => ({ wch: Math.min(40, Math.max(10, k.length + 2)) }));
@@ -307,10 +408,14 @@ function affiliateExportRow(a) {
 }
 
 function exportTodayXlsx() {
-  const rows = computeTodayTasks().map((tk, i) => ({
-    'Prioridad': i + 1, 'Tipo': tk.type, 'Motivo': tk.reason, 'Acción': tk.action,
-    'Mensaje WhatsApp': buildWhatsAppText(tk.aff, tk.type), ...affiliateExportRow(tk.aff),
-  }));
+  const rows = computeTodayTasks().map((tk, i) => {
+    const r = fuGet(tk.aff.id, tk.type);
+    return {
+      'Prioridad': i + 1, 'Tipo': tk.type, 'Motivo': tk.reason, 'Acción': tk.action,
+      'Seguimiento': r ? FU_STATUS[r.status].label : '', 'Nota': r ? r.note : '', 'Contactó': r ? `${fuWho(r.by)} · ${fuWhen(r.at)}` : '',
+      'Mensaje WhatsApp': buildWhatsAppText(tk.aff, tk.type), ...affiliateExportRow(tk.aff),
+    };
+  });
   downloadRows(rows, 'Que hacer hoy', '4life_que_hacer_hoy');
 }
 

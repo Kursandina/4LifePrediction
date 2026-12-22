@@ -20,7 +20,8 @@ import io
 import json
 import time
 import re
-from datetime import datetime
+import changes
+import clock
 import predictor
 import churn
 import snapshots
@@ -327,6 +328,10 @@ def clean_rank(val):
     key = str(val).strip().lower()
     return RANK_NAME_MAP.get(key, 'affiliate')
 
+# 1,234 · 1,234,567 · 1.234.567: separadores de miles (un volumen nunca trae tres decimales con coma)
+_THOUSANDS_RE = re.compile(r'^[+-]?[1-9]\d{0,2}(?:(?:,\d{3})+|(?:\.\d{3}){2,})$')
+
+
 def clean_num(val):
     if val is None or val == '' or val == '0':
         return 0.0
@@ -335,7 +340,9 @@ def clean_num(val):
     s = str(val).strip()
     if not s or s == '0' or s == 'None' or s == 'none':
         return 0.0
-    if ',' in s:
+    if _THOUSANDS_RE.match(s):
+        s = s.replace(',', '').replace('.', '')
+    elif ',' in s:
         if '.' in s:
             if s.rfind('.') > s.rfind(','):
                 s = s.replace(',', '')       # Formato US: 1,234.56 -> 1234.56
@@ -913,7 +920,7 @@ def process_target_report(file_path):
         })
 
     if not month_key:
-        now = datetime.now()
+        now = clock.now()
         month_key = f"{now.year}-{str(now.month).zfill(2)}"
 
     PARSE_STATS['target'] = {'rows': t_rows, 'skipped': t_skip, 'loaded': len(affiliates)}
@@ -1096,7 +1103,7 @@ def target_from_clean(parts):
                 'orgLevel': int(lvl), 'active': True,
             })
     if not month_key:
-        month_key = datetime.now().strftime('%Y-%m')
+        month_key = clock.now().strftime('%Y-%m')
     PARSE_STATS['target'] = {'rows': t_rows, 'skipped': t_skip, 'loaded': len(affiliates)}
     return month_key, affiliates
 
@@ -1671,7 +1678,7 @@ def _load_dp_cache():
 def _save_dp_cache(sig, months_list, dp_history, base_network, dp_stats, clean_parts=None):
     path = _dp_cache_file()
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    generated_at = datetime.now().isoformat(timespec='seconds')
+    generated_at = clock.iso()
     payload = {
         'version': 2 if clean_parts else 1,
         'generatedAt': generated_at,
@@ -1734,7 +1741,7 @@ def _save_trained_models(country_code, calib_curve, rank_stats, churn_res, bt, d
     if dp_count < 500 or not (calib_curve or (churn_res and churn_res.get('model'))):
         return None
     rec = {
-        'trainedAt': datetime.now().isoformat(timespec='seconds'),
+        'trainedAt': clock.iso(),
         'dpKey': dp_key,
         'calib_curve': calib_curve,
         'rank_stats': rank_stats,
@@ -1823,7 +1830,8 @@ def store_dp_clean(parts, sig):
 
 
 @_without_gc
-def run_integration(target_path, dist_perf_path=None, progress=None, target_data=None, dp_clean=None, retrain=False):
+def run_integration(target_path, dist_perf_path=None, progress=None, target_data=None, dp_clean=None, retrain=False,
+                    previous=None):
     """
     Combina Target Report + Distributor Performance aplicando las reglas oficiales de calificación:
     - Filtra los afiliados para mantener la base ágil y con foco en quienes realmente están cumpliendo.
@@ -1831,6 +1839,7 @@ def run_integration(target_path, dist_perf_path=None, progress=None, target_data
     - Reutiliza caché de Distributor Performance cuando el archivo no cambia o en sincronizaciones Target-only.
     target_data: (mes, afiliados) ya leídos. dp_clean: (partes del navegador, firma), sin leer ningún CSV.
     retrain: fuerza el reentrenamiento aunque existan coeficientes guardados.
+    previous: resumen del dataset anterior (changes.load_previous) si ya se leyó.
     """
     t0 = time.time()
     print(f"🚀 Iniciando integración 4Life Intelligence...")
@@ -2157,9 +2166,10 @@ def run_integration(target_path, dist_perf_path=None, progress=None, target_data
     else:
         print("  📸 Snapshot guardado (la precisión real aparecerá con el próximo mes)")
 
+    previous = previous or changes.load_previous(_output_file(), RANK_BY_ID)
     payload = {
         'version': 6,
-        'generatedAt': datetime.now().isoformat(),
+        'generatedAt': clock.now().isoformat(),
         'executionTimeSeconds': total_time,
         'activeMonth': month_key,
         'monthsTracked': months_list,
@@ -2172,10 +2182,11 @@ def run_integration(target_path, dist_perf_path=None, progress=None, target_data
             'consistency': consistency,
             'churn': churn_res.get('metrics'),
             'churnModel': churn_model,
-            'trainedAt': (cached_models or {}).get('trainedAt') or datetime.now().isoformat(timespec='seconds'),
+            'trainedAt': (cached_models or {}).get('trainedAt') or clock.iso(),
             'pretrained': bool(cached_models),
             'config': fc_cfg,
         },
+        'changes': changes.diff(previous, month_key, months_list[0] if months_list else None, final_affiliates, RANK_BY_ID),
         'network': network,
         'coverage': {
             'target': dict(PARSE_STATS.get('target') or {}, month=month_key,
@@ -2307,7 +2318,7 @@ def pack_dataset(payload):
             legs = None
 
         ev = a.get('advancementEval')
-        ev_packed = ev if (ev and ev.get('eligible')) else None
+        ev_packed = ev if (ev and 'progress' in ev) else None      # las evaluaciones reales no traen 'eligible'
 
         fc = a.get('forecast') or {}
         if fc.get('eligible'):

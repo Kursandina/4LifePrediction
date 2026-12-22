@@ -7,68 +7,92 @@ function rpEsc(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, c => (
 function rpNum(n) { return Math.round(Number(n) || 0).toLocaleString('es-CO'); }
 function rpClean(name) { return String(name || '').replace(/\((CO|US|MX|PE|EC)\)\s*$/i, '').trim(); }
 function rpRank(id) { return RANKS.find(r => r.id === id) || RANKS[0]; }
-function rpProgress(a) { return Math.max(0, Math.min(100, (a.nextRankProgress && a.nextRankProgress.overall) || 0)); }
+function rpProgress(a) { return Math.round(Math.max(0, Math.min(100, (a.nextRankProgress && a.nextRankProgress.overall) || 0))); }
 function rpMonthLabel() { return typeof formatMonthLong === 'function' ? formatMonthLong(store.activeMonth) : (store.activeMonth || ''); }
 
+// Sin alturas fijas ni tamaño de papel impuesto: el contenido fluye y las hojas las decide el navegador (Carta o A4).
+// Así nunca queda una página vacía. El margen lo repiten las filas vacías de thead/tfoot en cada hoja.
 const RP_CSS = `
-  @page { size: A4; margin: 0; }
+  @page { margin: 0; }
   * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-  body { margin: 0; font-family: 'Segoe UI', Roboto, Arial, sans-serif; color: #1f2937; background: #fff; font-size: 12.5px; line-height: 1.45; }
-  .page { width: 210mm; min-height: 297mm; padding: 0 0 18mm; position: relative; page-break-after: always; }
-  .page:last-child { page-break-after: auto; }
-  .hero { background: linear-gradient(135deg, #3b1d8f 0%, #6C47FF 55%, #06b6a0 100%); color: #fff; padding: 16mm 16mm 12mm; }
-  .brand { font-size: 11px; letter-spacing: 2px; text-transform: uppercase; opacity: .85; display: flex; justify-content: space-between; }
-  .hero h1 { margin: 10px 0 2px; font-size: 27px; line-height: 1.15; }
-  .hero .sub { opacity: .92; font-size: 13px; }
-  .chips { margin-top: 12px; display: flex; gap: 8px; flex-wrap: wrap; }
-  .chip { background: rgba(255,255,255,.18); border: 1px solid rgba(255,255,255,.35); padding: 4px 11px; border-radius: 999px; font-size: 11.5px; }
-  .body { padding: 8mm 16mm 0; }
-  h2 { font-size: 15px; margin: 18px 0 8px; color: #3b1d8f; border-bottom: 2px solid #ede9fe; padding-bottom: 4px; }
-  .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 4px; }
-  .kpi { border: 1px solid #e5e7eb; border-radius: 10px; padding: 9px 11px; background: #faf9ff; }
-  .kpi small { display: block; color: #6b7280; font-size: 10.5px; }
-  .kpi b { font-size: 18px; color: #3b1d8f; }
-  .bar { height: 10px; background: #ede9fe; border-radius: 99px; overflow: hidden; }
+  html { background: #e9ebf3; }
+  body { margin: 0; font-family: Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; color: #1c2140; font-size: 11.5px; line-height: 1.45; }
+  .sheet { width: 100%; max-width: 210mm; margin: 0 auto; border-collapse: collapse; background: #fff; }
+  .sheet > thead > tr > td, .sheet > tfoot > tr > td { height: 11mm; padding: 0; }
+  .sheet > tbody > tr > td { padding: 0 13mm; vertical-align: top; }
+  .new-page { break-before: page; }
+  .keep { break-inside: avoid; }
+  svg { display: block; }
+  .top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4mm; font-size: 10.5px; color: #69708d; }
+  .top .logo { display: flex; align-items: center; gap: 8px; font-weight: 700; color: #1c2140; font-size: 12px; }
+  .top .logo i { width: 26px; height: 26px; border-radius: 8px; background: #5b3df5; color: #fff; font-style: normal; font-size: 11px; display: flex; align-items: center; justify-content: center; }
+  .hero { display: flex; align-items: center; gap: 8mm; padding: 7mm 8mm; border-radius: 16px; color: #fff; background: linear-gradient(120deg, #23175f 0%, #4a2fd6 62%, #1590a0 100%); break-inside: avoid; }
+  .hero .txt { flex: 1; min-width: 0; }
+  .hero h1 { margin: 0 0 3px; font-size: 25px; line-height: 1.15; letter-spacing: -.4px; }
+  .hero .who { font-size: 11.5px; opacity: .85; }
+  .hero .msg { margin: 9px 0 0; font-size: 12.5px; line-height: 1.5; max-width: 118mm; }
+  .path { display: flex; align-items: center; gap: 9px; margin-top: 11px; font-weight: 600; font-size: 12px; flex-wrap: wrap; }
+  .rank-pin { display: inline-flex; vertical-align: middle; } .rank-pin img, .rank-pin-svg { width: 22px; height: 22px; }
+  .path .rank-pin img, .path .rank-pin-svg { width: 34px; height: 34px; } .step .nm .rank-pin img { width: 28px; height: 28px; }
+  .path > span { display: inline-flex; align-items: center; gap: 6px; background: rgba(255,255,255,.15); border-radius: 99px; padding: 4px 12px; }
+  .path em { font-style: normal; opacity: .7; }
+  .strip { display: flex; margin: 5mm 0 0; border: 1px solid #e3e6f0; border-radius: 14px; break-inside: avoid; }
+  .strip > div { flex: 1; padding: 10px 14px; border-left: 1px solid #e3e6f0; }
+  .strip > div:first-child { border-left: 0; }
+  .strip small { display: block; color: #69708d; font-size: 10px; }
+  .strip b { font-size: 19px; letter-spacing: -.3px; line-height: 1.3; }
+  .strip b.sm { font-size: 13px; line-height: 1.95; }
+  .strip u { text-decoration: none; display: block; color: #69708d; font-size: 9.5px; }
+  h2 { font-size: 14px; margin: 6.5mm 0 2.5mm; letter-spacing: -.2px; break-after: avoid; }
+  h2 small { font-weight: 400; font-size: 10.5px; color: #69708d; margin-left: 6px; letter-spacing: 0; }
+  .cols { display: flex; gap: 8mm; align-items: flex-start; }
+  .cols > div { flex: 1; min-width: 0; }
+  .bar { height: 8px; background: #e9ebf5; border-radius: 99px; overflow: hidden; }
   .bar i { display: block; height: 100%; border-radius: 99px; }
-  .ok { background: #10b981; } .mid { background: #f59e0b; } .low { background: #8b5cf6; }
-  .req { margin-bottom: 11px; page-break-inside: avoid; }
-  .req .row { display: flex; justify-content: space-between; margin-bottom: 3px; font-weight: 600; }
-  .req .row span:last-child { font-weight: 500; color: #4b5563; }
-  .req .meta { font-size: 10.5px; color: #6b7280; margin-top: 2px; }
-  .box { border-radius: 12px; padding: 12px 14px; margin: 10px 0; page-break-inside: avoid; }
-  .box.motiv { background: linear-gradient(135deg, #ecfdf5, #eff6ff); border: 1px solid #a7f3d0; }
-  .box.todo { background: #fffbeb; border: 1px solid #fde68a; }
-  .box.note { background: #f9fafb; border: 1px solid #e5e7eb; color: #4b5563; font-size: 11px; }
-  .box h3 { margin: 0 0 6px; font-size: 13px; }
-  ul { margin: 4px 0 0 18px; padding: 0; } li { margin-bottom: 3px; }
-  table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
-  th { text-align: left; background: #3b1d8f; color: #fff; padding: 6px 8px; font-weight: 600; }
-  td { padding: 6px 8px; border-bottom: 1px solid #eef0f4; vertical-align: top; }
-  tr { page-break-inside: avoid; } tr:nth-child(even) td { background: #faf9ff; }
-  .pct { font-weight: 700; color: #3b1d8f; }
-  .mini { width: 70px; display: inline-block; vertical-align: middle; margin-right: 6px; }
-  .foot { position: absolute; bottom: 7mm; left: 16mm; right: 16mm; font-size: 9.5px; color: #9ca3af; display: flex; justify-content: space-between; border-top: 1px solid #eee; padding-top: 5px; }
-  .lstep { border: 1px solid #e5e7eb; border-radius: 12px; padding: 10px 12px; margin: 0 0 10px; page-break-inside: avoid; background: #fff; }
-  .lstep .lh { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }
-  .lstep .lh b { font-size: 13.5px; color: #3b1d8f; }
-  .lstep .tag { font-size: 10px; font-weight: 700; background: #ede9fe; color: #5b21b6; border-radius: 99px; padding: 1px 7px; margin-left: 6px; }
-  .lstep .pr { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
-  .lstep .pr span { background: #faf9ff; border: 1px solid #e5e7eb; border-radius: 8px; padding: 3px 8px; font-size: 11px; }
-  .lstep .pr b { color: #3b1d8f; }
-  .lstep table { font-size: 11px; } .lstep th { background: #6b7280; padding: 4px 7px; } .lstep td { padding: 4px 7px; }
-  .lmini th { background: #4b5563; font-size: 10.5px; } .lmini td { font-size: 10.5px; }
-  .yes { color: #059669; font-weight: 700; } .no { color: #b45309; font-weight: 700; }
-  .ph { background: #6C47FF; color: #fff; padding: 9mm 16mm 6mm; } .ph h1 { margin: 2px 0 0; font-size: 19px; } .ph div { font-size: 11.5px; opacity: .9; }
-  .toolbar { position: fixed; top: 10px; right: 10px; background: #111827; color: #fff; padding: 8px 12px; border-radius: 10px; font-size: 12px; z-index: 9; }
-  .toolbar button { background: #6C47FF; color: #fff; border: 0; border-radius: 7px; padding: 5px 11px; margin-left: 8px; cursor: pointer; }
-  @media print { .toolbar { display: none; } }
+  .ok { background: #12a375; } .mid { background: #f0a020; } .low { background: #7a63f7; }
+  .req { margin-bottom: 11px; break-inside: avoid; }
+  .req .row { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 4px; font-weight: 600; }
+  .req .row span:last-child { font-weight: 400; color: #4c5372; white-space: nowrap; }
+  .req .meta { font-size: 10px; color: #69708d; margin-top: 3px; }
+  .good { color: #0b8a62; font-weight: 700; } .miss { color: #b4540a; font-weight: 700; }
+  .plan { list-style: none; margin: 0; padding: 0; counter-reset: p; }
+  .plan li { counter-increment: p; position: relative; padding: 0 0 9px 29px; break-inside: avoid; }
+  .plan li::before { content: counter(p); position: absolute; left: 0; top: -1px; width: 20px; height: 20px; border-radius: 50%; background: #ece8ff; color: #4a2fd6; font-weight: 700; font-size: 10.5px; line-height: 20px; text-align: center; }
+  .prob { display: flex; align-items: center; gap: 10px; margin-bottom: 9px; }
+  .prob span { width: 62px; color: #4c5372; } .prob .bar { flex: 1; } .prob b { width: 38px; text-align: right; }
+  .note { margin-top: 6mm; padding-top: 3mm; border-top: 1px solid #e3e6f0; color: #69708d; font-size: 9.5px; break-inside: avoid; }
+  .info { background: #f4f5fb; border-radius: 12px; padding: 11px 14px; color: #4c5372; margin-top: 5mm; break-inside: avoid; }
+  .step { border: 1px solid #e3e6f0; border-radius: 14px; padding: 11px 14px; margin-bottom: 3.5mm; break-inside: avoid; }
+  .step:last-child { margin-bottom: 0; }          /* su margen no debe abrir una hoja nueva */
+  .step .sh { display: flex; align-items: center; gap: 12px; }
+  .step .sh .nm { width: 47mm; font-size: 13px; font-weight: 700; display: flex; align-items: center; gap: 6px; }
+  .step .sh .bar { flex: 1; } .step .sh > b { width: 82px; text-align: right; white-space: nowrap; }
+  .tag { vertical-align: middle; font-size: 9px; font-weight: 700; background: #ece8ff; color: #4a2fd6; border-radius: 99px; padding: 1px 7px; white-space: nowrap; }
+  .facts { display: flex; margin: 8px 0 2px; }
+  .facts div { flex: 1; font-weight: 700; } .facts small { display: block; font-weight: 400; color: #69708d; font-size: 9.5px; }
+  table.t { width: 100%; border-collapse: collapse; font-size: 10.5px; }
+  table.t th { text-align: left; color: #69708d; font-weight: 600; font-size: 9.5px; padding: 5px 8px 5px 0; border-bottom: 1.5px solid #cfd4e6; }
+  table.t td { padding: 7px 8px 7px 0; border-bottom: 1px solid #eceef6; vertical-align: middle; }
+  table.t tr { break-inside: avoid; } table.t thead { display: table-header-group; }
+  .step table.t td { padding: 4px 8px 4px 0; } .step table.t tr:last-child td { border-bottom: 0; }
+  table.t small { color: #69708d; font-size: 9.5px; }
+  .rk { vertical-align: middle; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+  .num { text-align: right !important; white-space: nowrap; }
+  .pbar { display: flex; align-items: center; gap: 7px; } .pbar .bar { width: 58px; height: 6px; } .pbar b { width: 30px; }
+  .split { display: flex; height: 12px; border-radius: 99px; overflow: hidden; background: #e9ebf5; }
+  .split i { display: block; } .legend { display: flex; gap: 16px; margin-top: 6px; font-size: 10.5px; color: #4c5372; flex-wrap: wrap; }
+  .legend i { display: inline-block; width: 9px; height: 9px; border-radius: 3px; margin-right: 5px; }
+  .toolbar { position: fixed; top: 10px; right: 10px; background: #1c2140; color: #fff; padding: 8px 12px; border-radius: 10px; font-size: 12px; z-index: 9; }
+  .toolbar button { background: #5b3df5; color: #fff; border: 0; border-radius: 7px; padding: 6px 12px; margin-left: 8px; cursor: pointer; font: inherit; }
+  @media print { .toolbar { display: none; } html { background: #fff; } .sheet { max-width: none; } }
 `;
 
 function rpDoc(title, inner) {
   const es = rpEs();
+  inner = inner.replace(/ loading="lazy"| onerror="[^"]*"/g, '').replace(/src="\/img\//g, `src="${location.origin}/img/`);
   return `<!DOCTYPE html><html lang="${es ? 'es' : 'en'}"><head><meta charset="utf-8"><title>${rpEsc(title)}</title><style>${RP_CSS}</style></head><body>
   <div class="toolbar">${es ? 'Elige "Guardar como PDF" como destino' : 'Choose "Save as PDF" as destination'}<button onclick="window.print()">${es ? 'Imprimir / Guardar PDF' : 'Print / Save PDF'}</button></div>
-  ${inner}</body></html>`;
+  <table class="sheet"><thead><tr><td></td></tr></thead><tbody><tr><td>${inner}</td></tr></tbody><tfoot><tr><td></td></tr></tfoot></table></body></html>`;
 }
 
 function rpOpen(title, inner) {
@@ -76,125 +100,133 @@ function rpOpen(title, inner) {
   if (!w) { showToast(rpEs() ? 'El navegador bloqueó la ventana. Permite ventanas emergentes para este sitio.' : 'Pop-up blocked. Allow pop-ups for this site.', 'error'); return; }
   w.document.open(); w.document.write(rpDoc(title, inner)); w.document.close();
   w.document.title = title;
-  setTimeout(() => { try { w.focus(); w.print(); } catch (e) { /* el usuario puede usar el botón */ } }, 600);
+  // Imprime cuando ya cargaron los pines (máx. 4 s): si no, saldrían en blanco
+  const pins = Promise.all([...w.document.images].map(i => i.decode().catch(() => null)));
+  Promise.all([Promise.race([pins, new Promise(r => setTimeout(r, 4000))]), new Promise(r => setTimeout(r, 400))])
+    .then(() => { try { w.focus(); w.print(); } catch (e) { /* el usuario puede usar el botón */ } });
 }
 
-function rpFoot(left) {
-  return `<div class="foot"><span>${rpEsc(left)}</span><span>${rpEs() ? 'Generado' : 'Generated'} ${new Date().toLocaleDateString('es-CO')} · 4Life Predict</span></div>`;
+function rpTop() {
+  return `<div class="top"><div class="logo"><i>4L</i>4Life ${rpEsc(typeof ctName === 'function' ? ctName() : 'Colombia')}</div><div>${rpEsc(rpMonthLabel())}</div></div>`;
+}
+function rpNote(txt) {
+  return `<div class="note">${txt} ${rpEs() ? 'Generado el' : 'Generated on'} ${new Date().toLocaleDateString(rpEs() ? 'es-CO' : 'en-US', { timeZone: 'America/Bogota', dateStyle: 'long' })} · 4Life Predict.</div>`;
+}
+function rpTone(p) { return p >= 80 ? 'ok' : p >= 50 ? 'mid' : 'low'; }
+function rpBar(p) { return `<div class="bar"><i class="${rpTone(p)}" style="width:${Math.max(0, Math.min(100, p))}%"></i></div>`; }
+function rpRankTag(r) { return `<span class="rk">${r.icon} ${rpEsc(getRankName(r.id))}</span>`; }
+function rpNext(a) { return (a.targetRankId && RANKS.find(r => r.id === a.targetRankId)) || RANKS.find(r => r.level === rpRank(a.rankId).level + 1); }
+function rpFactorLabel(f) { return (typeof t === 'function' ? t(f.name) : f.name) + (f.key === 'legs' && f.legRank ? ` (${getRankName(f.legRank)})` : ''); }
+function rpGap(f) { return Math.max(0, (f.required || 0) - (f.current || 0)); }
+
+// Versión corta para tablas: "<b>3</b> Inscritos Frontales"
+function rpMissing(f) { return `<b>${rpNum(rpGap(f))}</b> ${rpEsc(rpFactorLabel(f).replace(/\s*\((100\+ [VP]+|Volumen Principal|Principal Volume)\)/, ''))}`; }
+
+function rpRing(pct, label) {
+  const r = 42, c = 2 * Math.PI * r;
+  return `<svg width="116" height="116" viewBox="0 0 108 108" style="flex:none"><circle cx="54" cy="54" r="${r}" fill="none" stroke="rgba(255,255,255,.2)" stroke-width="10"/>
+    ${pct > 0 ? `<circle cx="54" cy="54" r="${r}" fill="none" stroke="#5eead4" stroke-width="10" stroke-linecap="round" stroke-dasharray="${(c * pct / 100).toFixed(1)} ${c.toFixed(1)}" transform="rotate(-90 54 54)"/>` : ''}
+    <text x="54" y="57" text-anchor="middle" font-size="23" font-weight="700" fill="#fff">${pct}%</text>
+    <text x="54" y="71" text-anchor="middle" font-size="8.5" fill="#fff" opacity=".85">${rpEsc(label)}</text></svg>`;
 }
 
-function rpBars(timeline) {
+// Evolución del LP de 3 niveles; la línea punteada es lo que pide el rango meta
+function rpTrend(timeline, goal) {
   const pts = (timeline || []).slice(-6);
   if (pts.length < 2) return '';
-  const max = Math.max(1, ...pts.map(p => p.lp3 || 0));
-  const w = 520, h = 110, bw = 44, gap = (w - pts.length * bw) / (pts.length + 1);
+  const top = Math.max(1, ...pts.map(p => p.lp3 || 0));
+  const showGoal = goal > 0 && goal <= top * 2.5;                 // una meta lejísimos aplastaría las barras
+  const max = Math.max(top, showGoal ? goal : 0);
+  const w = 660, h = 132, base = h - 18, plot = base - 20, bw = 50, gap = (w - pts.length * bw) / pts.length;
+  const y = v => base - Math.max(2, (v / max) * plot);
   const bars = pts.map((p, i) => {
-    const bh = Math.max(3, ((p.lp3 || 0) / max) * (h - 34));
-    const x = gap + i * (bw + gap);
-    return `<rect x="${x}" y="${h - 18 - bh}" width="${bw}" height="${bh}" rx="5" fill="${p.current ? '#06b6a0' : '#8b5cf6'}"/>
-      <text x="${x + bw / 2}" y="${h - 22 - bh}" font-size="9" text-anchor="middle" fill="#4b5563">${rpNum(p.lp3)}</text>
-      <text x="${x + bw / 2}" y="${h - 4}" font-size="9" text-anchor="middle" fill="#6b7280">${rpEsc((typeof dbMonthShort === 'function' ? dbMonthShort(p.month) : p.month))}</text>`;
+    const x = gap / 2 + i * (bw + gap), v = p.lp3 || 0;
+    return `<rect x="${x}" y="${y(v)}" width="${bw}" height="${base - y(v)}" rx="5" fill="${p.current ? '#4a2fd6' : '#c5bdf8'}"/>
+      <text x="${x + bw / 2}" y="${y(v) - 5}" font-size="10" font-weight="${p.current ? 700 : 400}" text-anchor="middle" fill="#1c2140" stroke="#fff" stroke-width="3" paint-order="stroke">${rpNum(v)}</text>
+      <text x="${x + bw / 2}" y="${h - 4}" font-size="10" text-anchor="middle" fill="#69708d">${rpEsc(typeof dbMonthShort === 'function' ? dbMonthShort(p.month) : p.month)}</text>`;
   }).join('');
-  return `<svg viewBox="0 0 ${w} ${h}" width="100%" style="max-height:130px">${bars}</svg>`;
+  return `<svg viewBox="0 0 ${w} ${h}" width="100%"><line x1="0" x2="${w}" y1="${base}" y2="${base}" stroke="#cfd4e6"/>
+    ${showGoal ? `<line x1="0" x2="${w}" y1="${y(goal)}" y2="${y(goal)}" stroke="#12a375" stroke-width="1.3" stroke-dasharray="5 4"/>` : ''}${bars}</svg>
+    ${showGoal ? `<div class="legend"><span><i style="background:#12a375"></i>${rpEs() ? 'Lo que pide tu meta' : 'Required by your goal'}: ${rpNum(goal)}</span></div>` : ''}`;
 }
 
 // ───────────── Reporte individual ─────────────
 function rpP(v) { return v == null ? '–' : Math.round(v) + '%'; }
 
-// Una tarjeta por rango: probabilidad 1/3/6 meses, tiempo, dificultad y requisitos uno a uno.
-function rpLadderCards(a) {
+// Una tarjeta por rango: cumplimiento, probabilidad, tiempo y requisitos uno a uno
+function rpLadder(a) {
   const es = rpEs();
-  const steps = typeof ladderSteps === 'function' ? ladderSteps(a, true) : [];
-  return steps.map(s => {
-    const rows = s.factors.map(f => {
-      const label = (typeof t === 'function' ? t(f.name) : f.name) + (f.key === 'legs' && f.legRank ? ` (${getRankName(f.legRank)})` : '');
-      const gap = Math.max(0, (f.required || 0) - (f.current || 0));
-      return `<tr><td>${rpEsc(label)}</td><td>${rpNum(f.current)}</td><td>${rpNum(f.required)}</td>
-        <td class="${f.met ? 'yes' : 'no'}">${f.met ? '✅ ' + (es ? 'Cumplido' : 'Met') : (es ? 'Faltan ' : 'Missing ') + rpNum(gap)}</td></tr>`;
-    }).join('');
-    return `<div class="lstep"><div class="lh"><div><b>${s.rank.icon} ${rpEsc(getRankName(s.rankId))}</b>${s.ahead >= 2 ? `<span class="tag">+${s.ahead}</span>` : `<span class="tag">${es ? 'Siguiente' : 'Next'}</span>`}</div>
-        <div class="pct">${s.met}/${s.total} ${es ? 'requisitos' : 'req.'} · ${s.progress}%</div></div>
-      <div class="pr"><span>${es ? 'Este mes' : '1 month'}: <b>${rpP(s.p['1'])}</b></span><span>${es ? '3 meses' : '3 months'}: <b>${rpP(s.p['3'])}</b></span><span>${es ? '6 meses' : '6 months'}: <b>${rpP(s.p['6'])}</b></span>
-        <span>⏱️ ${rpEsc(s.etaLabel || '–')}</span><span>${es ? 'Dificultad' : 'Difficulty'}: <b>${rpEsc(s.complexityLabel || '–')}</b></span></div>
-      ${s.bottleneck && s.bottleneck.label ? `<div class="meta" style="margin:0 0 6px;">🔒 ${es ? 'Lo que más pesa' : 'Main blocker'}: <b>${rpEsc(s.bottleneck.label)}</b></div>` : ''}
-      ${rows ? `<table><thead><tr><th>${es ? 'Requisito' : 'Requirement'}</th><th>${es ? 'Actual' : 'Current'}</th><th>${es ? 'Necesario' : 'Needed'}</th><th></th></tr></thead><tbody>${rows}</tbody></table>` : ''}</div>`;
+  const steps = a.inTargetReport && typeof ladderSteps === 'function' ? ladderSteps(a, true) : [];
+  if (steps.length < 2) return '';                 // con un solo rango, la primera hoja ya lo dice todo
+  const cards = steps.map(s => {
+    const rows = s.factors.map(f => `<tr><td>${rpEsc(rpFactorLabel(f))}</td><td class="num">${rpNum(f.current)} / ${rpNum(f.required)}</td>
+      <td class="num" style="width:32mm">${f.met ? `<span class="good">${es ? 'Cumplido' : 'Met'}</span>` : `<span class="miss">${es ? 'Faltan' : 'Missing'} ${rpNum(rpGap(f))}</span>`}</td></tr>`).join('');
+    return `<div class="step"><div class="sh"><div class="nm">${rpRankTag(s.rank)}<span class="tag">+${s.ahead}</span></div>
+        ${rpBar(s.progress)}<b>${s.met} ${es ? 'de' : 'of'} ${s.total} · ${s.progress}%</b></div>
+      <div class="facts"><div><small>${es ? 'Este mes' : 'This month'}</small>${rpP(s.p['1'])}</div><div><small>${es ? 'En 3 meses' : '3 months'}</small>${rpP(s.p['3'])}</div>
+        <div><small>${es ? 'En 6 meses' : '6 months'}</small>${rpP(s.p['6'])}</div><div><small>${es ? 'Tiempo estimado' : 'Estimated time'}</small>${rpEsc(s.etaLabel || '–')}</div>
+        <div><small>${es ? 'Dificultad' : 'Difficulty'}</small>${rpEsc(s.complexityLabel || '–')}</div></div>
+      ${rows ? `<table class="t"><tbody>${rows}</tbody></table>` : ''}</div>`;
   }).join('');
-}
-
-function rpAffiliateLadderPage(a, name) {
-  const es = rpEs();
-  const cards = a.inTargetReport ? rpLadderCards(a) : '';
-  if (!cards) return '';
-  return `<div class="page"><div class="ph"><div>4Life ${rpEsc(typeof ctName === 'function' ? ctName() : 'Colombia')} · ${rpEsc(rpMonthLabel())}</div>
-      <h1>${es ? 'Camino de rangos: detalle por rango' : 'Rank path: detail per rank'}</h1><div>${rpEsc(name)} · ID ${rpEsc(a.id)}</div></div>
-    <div class="body"><div class="box note" style="margin-top:0">${es
-      ? 'Cada rango exige cumplir también los anteriores, por eso la probabilidad baja a medida que se sube. Aquí ves, rango por rango, qué tan cerca estás y qué te falta.'
-      : 'Each rank also requires the previous ones, so the probability drops as you go up. Here is each rank, how close you are and what is missing.'}</div>
-      ${cards}</div>${rpFoot(name)}</div>`;
+  return `<div class="new-page"><h2 style="margin-top:0">${es ? 'Tu camino de rangos' : 'Your rank path'}<small>${es ? 'qué pide cada rango y qué tan cerca estás' : 'what each rank requires and how close you are'}</small></h2>
+    <p style="margin:0 0 4mm; color:#4c5372">${es ? 'Cada rango exige cumplir también los anteriores: por eso la probabilidad baja a medida que se sube.' : 'Each rank also requires the previous ones, so the probability drops as you go up.'}</p>${cards}</div>`;
 }
 
 function rpAffiliateHtml(a) {
   const es = rpEs();
-  const rank = rpRank(a.rankId);
-  const next = (a.targetRankId && RANKS.find(r => r.id === a.targetRankId)) || RANKS.find(r => r.level === rank.level + 1);
-  const ahead = a.ranksAhead || (next ? Math.max(1, next.level - rank.level) : 1);
-  const name = rpClean(a.name);
-  const first = actFirstName(name);
-  const inT = !!a.inTargetReport;
+  const rank = rpRank(a.rankId), next = rpNext(a);
+  const name = rpClean(a.name), first = rpEsc(actFirstName(name)), goal = next ? rpEsc(getRankName(next.id)) : '';
+  const inT = !!a.inTargetReport, measured = inT && !!next;
   const factors = a.predictionFactors || [];
-  const missing = (a.advancementEval && a.advancementEval.missingRequirements) || [];
   const fc = a.forecast && a.forecast.eligible ? a.forecast : null;
-  const prog = rpProgress(a);
-  const left = actDaysLeft();
+  const prog = rpProgress(a), left = actDaysLeft();
   const tl = store.getAffiliateTimeline(a.id).filter(h => !h.mirrored);
+  const lp3 = factors.find(f => f.key === 'lp3');
+  const allMet = factors.length > 0 && factors.every(f => f.met);
 
-  const reqs = !inT
-    ? `<div class="box note">📍 ${es ? 'Este afiliado no aparece en el Target Report del mes en curso, por eso no hay cifras actuales para medir sus requisitos. Se muestra su último mes cerrado.' : 'Not in the current Target Report: no current figures to measure requirements.'}</div>`
-    : !next ? `<div class="box motiv"><h3>🏆 ${es ? '¡Rango máximo alcanzado!' : 'Maximum rank reached!'}</h3></div>`
-    : factors.map(f => {
-      const label = (typeof t === 'function' ? t(f.name) : f.name) + (f.key === 'legs' && f.legRank ? ` (${getRankName(f.legRank)})` : '');
-      const pct = Math.round(Math.min(f.progress, 1) * 100);
-      const gap = Math.max(0, (f.required || 0) - (f.current || 0));
-      return `<div class="req"><div class="row"><span>${rpEsc(label)}</span><span><b>${rpNum(f.current)}</b> / ${rpNum(f.required)}</span></div>
-        <div class="bar"><i class="${f.met ? 'ok' : f.progress >= 0.7 ? 'mid' : 'low'}" style="width:${pct}%"></i></div>
-        <div class="meta">${f.met ? '✅ ' + (es ? 'Cumplido' : 'Met') : `${pct}% · ${es ? 'te faltan' : 'missing'} <b>${rpNum(gap)}</b>`}</div></div>`;
-    }).join('');
+  const msg = !inT ? (es ? 'Este es el resumen de tu último mes cerrado.' : 'This is the summary of your last closed month.')
+    : !next ? (es ? '¡Alcanzaste el rango máximo! Gracias por liderar con el ejemplo.' : 'You reached the maximum rank!')
+    : allMet && a.advancementEval && a.advancementEval.hiddenGap ? (es ? `En tus cifras ya cumples los requisitos de ${goal}, pero el reporte todavía no lo refleja. Confírmalo cuanto antes con tu matriculador.` : `Your figures meet ${goal}, but the report does not show it yet. Check with your enroller.`)
+    : allMet ? (es ? `Ya cumples los requisitos de ${goal}. Mantén tu volumen activo hasta el cierre para asegurarlo.` : `You already meet the requirements for ${goal}. Keep your volume active until the close.`)
+    : prog >= 80 ? (es ? `Estás a un paso de ${goal}. Un último empujón y lo logras.` : `You are one step away from ${goal}.`)
+    : prog >= 50 ? (es ? `Ya recorriste más de la mitad del camino hacia ${goal}. Sigue con constancia.` : `You are more than halfway to ${goal}. Keep going.`)
+    : (es ? `Cada pedido y cada persona que inscribes te acerca a ${goal}. Empieza por lo que más te falta.` : `Every order and enrollment brings you closer to ${goal}.`);
 
-  const motiv = prog >= 80 ? (es ? `¡${first}, estás a un paso de ${next ? getRankName(next.id) : 'tu siguiente meta'}! Un último empujón y lo logras.` : 'You are one step away!')
-    : prog >= 50 ? (es ? `${first}, ya recorriste más de la mitad del camino hacia ${next ? getRankName(next.id) : 'tu siguiente rango'}. Sigue con constancia.` : 'You are past halfway. Keep going.')
-    : (es ? `${first}, cada pedido y cada persona que inscribes te acerca a ${next ? getRankName(next.id) : 'tu siguiente rango'}. Empieza por lo que más te falta.` : 'Every order and enrollment moves you forward.');
+  const reqs = factors.map(f => {
+    const pct = Math.round(Math.min(f.progress || 0, 1) * 100);
+    return `<div class="req"><div class="row"><span>${rpEsc(rpFactorLabel(f))}</span><span><b>${rpNum(f.current)}</b> / ${rpNum(f.required)}</span></div>
+      <div class="bar"><i class="${f.met ? 'ok' : pct >= 70 ? 'mid' : 'low'}" style="width:${pct}%"></i></div>
+      <div class="meta">${f.met ? `<span class="good">${es ? 'Cumplido' : 'Met'}</span>` : `${es ? 'Te faltan' : 'Missing'} <span class="miss">${rpNum(rpGap(f))}</span>`}</div></div>`;
+  }).join('');
 
   const actions = [];
-  if (inT && next) {
-    if (fc && fc.bottleneck) actions.push(`${es ? 'Enfócate primero en' : 'Focus first on'}: <b>${rpEsc(fc.bottleneck.label)}</b> (${es ? 'faltan' : 'missing'} ${rpNum(fc.bottleneck.gap)}).`);
-    missing.slice(0, 4).forEach(m => actions.push(rpEsc(m)));
-    if (left > 0) actions.push(es ? `Quedan <b>${left} día${left === 1 ? '' : 's'}</b> para el cierre del mes.` : `${left} day(s) left in the month.`);
+  if (measured) {
+    const bn = fc && fc.bottleneck;
+    if (bn && bn.gap > 0 && !allMet) actions.push(es ? `Enfócate primero en <b>${rpEsc(bn.label)}</b>: te faltan ${rpNum(bn.gap)}.` : `Focus first on <b>${rpEsc(bn.label)}</b>: ${rpNum(bn.gap)} missing.`);
+    factors.filter(f => !f.met && !(bn && bn.key === f.key)).slice(0, 3).forEach(f => actions.push(es ? `Completa <b>${rpEsc(rpFactorLabel(f))}</b>: te faltan ${rpNum(rpGap(f))}.` : `Complete <b>${rpEsc(rpFactorLabel(f))}</b>: ${rpNum(rpGap(f))} missing.`));
+    if (allMet) actions.push(es ? 'Confirma con tu matriculador que tus piernas y tu volumen cuentan para el cierre.' : 'Confirm with your enroller that your legs and volume count.');
+    actions.push(left > 0 ? (es ? `Hazlo antes del cierre: ${left === 1 ? 'queda <b>1 día</b>' : `quedan <b>${left} días</b>`}.` : `Do it before the close: <b>${left}</b> day(s) left.`)
+      : (es ? '<b>Hoy es el cierre</b> del mes.' : '<b>The month closes today.</b>'));
   }
 
-  return `<div class="page">
-    <div class="hero"><div class="brand"><span>4Life ${rpEsc(typeof ctName === 'function' ? ctName() : 'Colombia')}</span><span>${rpEsc(rpMonthLabel())}</span></div>
-      <h1>${es ? 'Tu avance, ' : 'Your progress, '}${rpEsc(first)}</h1>
-      <div class="sub">${rpEsc(name)} · ID ${rpEsc(a.id)}</div>
-      <div class="chips"><span class="chip">${rank.icon} ${rpEsc(getRankName(rank.id))}</span>${next ? `<span class="chip">🎯 ${es ? 'Meta' : 'Goal'}: ${next.icon} ${rpEsc(getRankName(next.id))}${ahead >= 2 ? ` (+${ahead})` : ''}</span>` : ''}${inT && next ? `<span class="chip">${prog}% ${es ? 'completado' : 'complete'}</span>` : ''}</div></div>
-    <div class="body">
-      ${inT ? `<div class="kpis">
-        <div class="kpi"><small>VP ${es ? 'personal' : 'personal'}</small><b>${rpNum(a.vp)}</b></div>
-        <div class="kpi"><small>LP 3 ${es ? 'niveles' : 'levels'}</small><b>${rpNum(a.lp3)}</b></div>
-        <div class="kpi"><small>OV</small><b>${rpNum(a.ov)}</b></div>
-        <div class="kpi"><small>${es ? 'Frontales / Totales' : 'Front / Total'}</small><b>${a.frontlineEnrolled || 0} / ${a.enrolled || 0}</b></div></div>` : ''}
-      <div class="box motiv"><h3>💬 ${es ? 'Mensaje para ti' : 'A message for you'}</h3>${motiv}</div>
-      <h2>${es ? 'Lo que necesitas para el siguiente rango' : 'What you need for the next rank'}</h2>
-      ${reqs}
-      ${actions.length ? `<div class="box todo"><h3>✅ ${es ? 'Tu plan para los próximos días' : 'Your plan'}</h3><ul>${actions.map(x => `<li>${x}</li>`).join('')}</ul></div>` : ''}
-      ${fc ? `<h2>${es ? 'Probabilidad de lograrlo' : 'Likelihood'}</h2>
-        <div class="kpis" style="grid-template-columns:repeat(4,1fr)">
-          <div class="kpi"><small>${es ? 'Este mes' : 'This month'}</small><b>${fc.probability['1']}%</b></div>
-          <div class="kpi"><small>${es ? 'En 3 meses' : '3 months'}</small><b>${fc.probability['3']}%</b></div>
-          <div class="kpi"><small>${es ? 'En 6 meses' : '6 months'}</small><b>${fc.probability['6']}%</b></div>
-          <div class="kpi"><small>${es ? 'A tu ritmo' : 'At your pace'}</small><b style="font-size:13px">${rpEsc(fc.etaLabel || '—')}</b></div></div>` : ''}
-      ${tl.length > 1 ? `<h2>${es ? 'Tu evolución (LP 3 niveles)' : 'Your trend (3-level LP)'}</h2>${rpBars(tl)}` : ''}
-      <div class="box note">${es ? 'Cifras del Target Report del mes en curso y del historial de meses cerrados (Performance). Las probabilidades son estimaciones estadísticas, no garantías.' : 'Figures from the current Target Report and closed months. Probabilities are estimates.'}</div>
-    </div>${rpFoot(name)}</div>${rpAffiliateLadderPage(a, name)}`;
+  return `${rpTop()}
+    <div class="hero"><div class="txt"><h1>${es ? 'Tu avance, ' : 'Your progress, '}${first}</h1><div class="who">${rpEsc(name)} · ID ${rpEsc(a.id)}</div>
+      <p class="msg">${msg}</p>
+      <div class="path"><span>${rank.icon} ${rpEsc(getRankName(rank.id))}</span>${next ? `<em>→</em><span>${next.icon} ${goal}</span>` : ''}</div></div>
+      ${measured ? rpRing(prog, es ? 'de tu meta' : 'of your goal') : ''}</div>
+    <div class="strip"><div><small>${es ? 'VP personal' : 'Personal PV'}</small><b>${rpNum(a.vp)}</b><u>${es ? 'mínimo 100' : 'minimum 100'}</u></div>
+      <div><small>${es ? 'LP de 3 niveles' : '3-level LP'}</small><b>${rpNum(a.lp3)}</b></div>
+      <div><small>${es ? 'Volumen de organización' : 'Organization volume'}</small><b>${rpNum(a.ov)}</b></div>
+      ${inT ? `<div><small>${es ? 'Inscritos' : 'Enrolled'}</small><b>${rpNum(a.enrolled)}</b><u>${rpNum(a.frontlineEnrolled)} ${es ? 'frontales' : 'frontline'}</u></div>` : ''}</div>
+    ${!inT ? `<div class="info">${es ? 'No aparece en el Target Report del mes en curso, así que no hay cifras de este mes para medir los requisitos. Se muestra el último mes cerrado.' : 'Not in the current Target Report: showing the last closed month.'}</div>` : ''}
+    ${measured ? `<div class="cols"><div><h2>${es ? `Lo que pide ${goal}` : `What ${goal} requires`}</h2>${reqs}</div>
+      <div><h2>${es ? 'Tu plan' : 'Your plan'}</h2><ol class="plan">${actions.map(x => `<li>${x}</li>`).join('')}</ol>
+        ${fc ? `<h2>${es ? 'Probabilidad de lograrlo' : 'Likelihood'}</h2>${[['1', es ? 'Este mes' : 'This month'], ['3', es ? '3 meses' : '3 months'], ['6', es ? '6 meses' : '6 months']]
+          .map(([k, l]) => `<div class="prob"><span>${l}</span><div class="bar"><i style="width:${fc.probability[k] || 0}%; background:#4a2fd6"></i></div><b>${rpP(fc.probability[k])}</b></div>`).join('')}
+          <div style="color:#4c5372">${es ? 'A tu ritmo' : 'At your pace'}: <b>${rpEsc(fc.etaLabel || '—')}</b></div>` : ''}</div></div>` : ''}
+    <div class="keep">${tl.length > 1 ? `<h2>${es ? 'Tu evolución' : 'Your trend'}<small>${es ? 'LP de 3 niveles por mes' : '3-level LP per month'}</small></h2>${rpTrend(tl, lp3 ? lp3.required : 0)}` : ''}
+    ${rpNote(es ? 'Cifras del Target Report del mes en curso y de los meses cerrados. Las probabilidades son estimaciones, no garantías.' : 'Figures from the current Target Report and closed months. Probabilities are estimates, not guarantees.')}</div>
+    ${rpLadder(a)}`;
 }
 
 function rpAffiliateMessage(a) {
@@ -217,72 +249,61 @@ function rpLeaderMembers(leaderId, o) {
   return list.slice(0, o.limit || 40);
 }
 
-// Detalle por rango de cada afiliado de la red (una tabla compacta por persona).
-function rpLeaderDetailPage(leader, members) {
+// Detalle por rango de cada afiliado de la red (solo quien tiene más de un rango a la vista: el primero ya está en la tabla).
+function rpLeaderDetail(members) {
   const es = rpEs();
-  const blocks = members.filter(a => a.inTargetReport).map(a => {
-    const steps = typeof ladderSteps === 'function' ? ladderSteps(a, true) : [];
-    if (!steps.length) return '';
-    const rows = steps.map(s => `<tr><td><b>${s.rank.icon} ${rpEsc(getRankName(s.rankId))}</b>${s.ahead >= 2 ? ` <small style="color:#059669;font-weight:700;">(+${s.ahead})</small>` : ''}</td>
-      <td>${s.met}/${s.total} · ${s.progress}%</td><td>${rpP(s.p['1'])}</td><td>${rpP(s.p['3'])}</td><td>${rpP(s.p['6'])}</td>
-      <td>${rpEsc(s.etaLabel || '–')}</td><td>${rpEsc(s.complexityLabel || '–')}</td>
-      <td>${rpEsc((s.factors.filter(f => !f.met).map(f => (typeof t === 'function' ? t(f.name) : f.name) + ' −' + rpNum(Math.max(0, (f.required || 0) - (f.current || 0)))).slice(0, 3).join(' · ')) || (es ? 'Todo cumplido' : 'All met'))}</td></tr>`).join('');
-    return `<div class="lstep"><div class="lh"><div><b>${rpEsc(rpClean(a.name))}</b> <small style="color:#6b7280">ID ${rpEsc(a.id)} · ${rpRank(a.rankId).icon} ${rpEsc(getRankName(a.rankId))}</small></div></div>
-      <table class="lmini"><thead><tr><th>${es ? 'Rango' : 'Rank'}</th><th>${es ? 'Requisitos' : 'Req.'}</th><th>1m</th><th>3m</th><th>6m</th><th>${es ? 'Tiempo' : 'ETA'}</th><th>${es ? 'Dificultad' : 'Difficulty'}</th><th>${es ? 'Lo que falta' : 'Missing'}</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+  const blocks = members.map(a => {
+    const steps = a.inTargetReport && typeof ladderSteps === 'function' ? ladderSteps(a, true) : [];
+    if (steps.length < 2) return '';
+    const rows = steps.map(s => `<tr><td style="width:40mm">${rpRankTag(s.rank)} <span class="tag">+${s.ahead}</span></td><td style="width:21mm">${s.met} ${es ? 'de' : 'of'} ${s.total} · ${s.progress}%</td>
+      <td class="num" style="width:12mm">${rpP(s.p['1'])}</td><td class="num" style="width:12mm">${rpP(s.p['3'])}</td><td class="num" style="width:12mm; padding-right:14px">${rpP(s.p['6'])}</td>
+      <td>${s.factors.filter(f => !f.met).slice(0, 3).map(rpMissing).join(' · ') || `<span class="good">${es ? 'Todo cumplido' : 'All met'}</span>`}</td></tr>`).join('');
+    return `<div class="step"><b style="font-size:12.5px">${rpEsc(rpClean(a.name))}</b> <small style="color:#69708d">ID ${rpEsc(a.id)} · ${rpEsc(getRankName(a.rankId))}</small>
+      <table class="t"><thead><tr><th>${es ? 'Rango' : 'Rank'}</th><th>${es ? 'Requisitos' : 'Requirements'}</th><th class="num">${es ? '1 mes' : '1 mo'}</th><th class="num">${es ? '3 meses' : '3 mo'}</th><th class="num" style="padding-right:14px">${es ? '6 meses' : '6 mo'}</th><th>${es ? 'Lo que falta' : 'Missing'}</th></tr></thead><tbody>${rows}</tbody></table></div>`;
   }).join('');
-  if (!blocks) return '';
-  return `<div class="page"><div class="ph"><div>4Life ${rpEsc(typeof ctName === 'function' ? ctName() : 'Colombia')} · ${rpEsc(rpMonthLabel())}</div>
-      <h1>${es ? 'Detalle por rango de tu red' : 'Per-rank detail of your team'}</h1><div>${rpEsc(rpClean(leader.name))}</div></div>
-    <div class="body"><div class="box note" style="margin-top:0">${es
-      ? 'Para cada persona se muestran todos los rangos alcanzables: requisitos cumplidos, probabilidad a 1, 3 y 6 meses, tiempo estimado, dificultad y lo que falta. La probabilidad baja en cada rango porque exige cumplir también los anteriores.'
-      : 'Every reachable rank for each person: requirements met, 1/3/6-month probability, ETA, difficulty and what is missing.'}</div>${blocks}</div>${rpFoot(rpClean(leader.name))}</div>`;
+  return blocks ? `<h2>${es ? 'Quiénes pueden subir más de un rango' : 'Who can climb more than one rank'}<small>${es ? 'requisitos y probabilidad de cada rango' : 'requirements and probability per rank'}</small></h2>${blocks}` : '';
 }
 
 function rpLeaderHtml(leader, members, o, all) {
   const es = rpEs();
-  const lr = rpRank(leader.rank);
-  const first = actFirstName(rpClean(leader.name));
-  const ready = members.filter(a => rpProgress(a) >= 80).length;
-  const close = members.filter(a => rpProgress(a) >= 50 && rpProgress(a) < 80).length;
-  const active = all.filter(a => a.active).length;
+  const lr = rpRank(leader.rank), name = rpClean(leader.name), first = rpEsc(actFirstName(name)), n = members.length;
+  const inGroup = (lo, hi) => members.filter(a => rpProgress(a) >= lo && rpProgress(a) < hi).length;
+  const groups = [[es ? 'Casi listos (80% o más)' : 'Almost there (80%+)', inGroup(80, 101), '#12a375'], [es ? 'En camino (50 a 79%)' : 'On the way (50–79%)', inGroup(50, 80), '#f0a020'],
+    [es ? 'Empezando (menos de 50%)' : 'Starting (under 50%)', inGroup(0, 50), '#7a63f7']].filter(g => g[1]);
+  const active = all.filter(a => a.active).length, left = actDaysLeft();
   const rows = members.map(a => {
-    const next = (a.targetRankId && RANKS.find(r => r.id === a.targetRankId)) || RANKS.find(r => r.level === rpRank(a.rankId).level + 1);
-    const ahead = a.ranksAhead || 1;
-    const p = rpProgress(a);
-    const lad = (typeof ladderSteps === 'function' ? ladderSteps(a, true) : []).map(s => `<div style="white-space:nowrap">${s.rank.icon} ${rpEsc(getRankName(s.rankId))}: <b>${rpP(s.p['3'])}</b></div>`).join('');
-    const miss = ((a.advancementEval && a.advancementEval.missingRequirements) || []).slice(0, 3).join(' · ');
-    return `<tr><td><b>${rpEsc(rpClean(a.name))}</b><br><small style="color:#6b7280">ID ${rpEsc(a.id)}</small></td>
-      <td>${rpRank(a.rankId).icon} ${rpEsc(getRankName(a.rankId))}</td>
-      <td>${next ? next.icon + ' ' + rpEsc(getRankName(next.id)) + (ahead >= 2 ? ` <small style="color:#059669;font-weight:700;">(+${ahead})</small>` : '') : '—'}</td>
-      <td style="white-space:nowrap"><span class="mini bar"><i class="${p >= 80 ? 'ok' : p >= 50 ? 'mid' : 'low'}" style="width:${p}%"></i></span><span class="pct">${p}%</span></td>
-      <td style="font-size:10.5px">${lad || '—'}<div style="color:#9ca3af">${es ? 'prob. a 3 meses' : '3-month prob.'}</div></td>
-      <td style="font-size:10.5px">${rpEsc(miss || (a.inTargetReport ? '—' : (es ? 'Sin datos del mes' : 'No current data')))}</td></tr>`;
+    const next = rpNext(a), p = rpProgress(a), fc = a.forecast && a.forecast.eligible ? a.forecast : null;
+    const miss = (a.predictionFactors || []).filter(f => !f.met).slice(0, 3).map(rpMissing).join('<br>');
+    return `<tr><td><b>${rpEsc(rpClean(a.name))}</b><br><small>ID ${rpEsc(a.id)}</small></td>
+      <td><small>${rpEsc(getRankName(a.rankId))}</small><br>${next ? `→ ${rpRankTag(next)}` : '—'}</td>
+      <td><div class="pbar">${rpBar(p)}<b>${p}%</b></div></td><td class="num" style="padding-right:16px">${fc ? rpP(fc.probability['3']) : '–'}</td>
+      <td>${!a.inTargetReport ? `<small>${es ? 'Sin datos del mes' : 'No current data'}</small>` : miss || `<span class="good">${es ? 'Todo cumplido' : 'All met'}</span>`}</td></tr>`;
   }).join('');
-  const crit = [`${es ? 'Avance' : 'Progress'} ≥ ${o.minPct}%`, o.onlyTarget ? (es ? 'con datos del mes' : 'with current data') : '', o.onlyActive ? (es ? 'solo activos' : 'active only') : '',
-    o.rank && o.rank !== 'all' ? `${es ? 'rango' : 'rank'} ${getRankName(o.rank)}` : ''].filter(Boolean).join(' · ');
+  const crit = [`${es ? 'avance desde' : 'progress from'} ${o.minPct}%`, o.onlyTarget ? (es ? 'con datos del mes' : 'with current data') : '', o.onlyActive ? (es ? 'solo activos' : 'active only') : '',
+    o.rank && o.rank !== 'all' ? `${es ? 'rango' : 'rank'} ${getRankName(o.rank)}` : ''].filter(Boolean).join(', ');
+  const people = es ? (n === 1 ? 'Hay <b>1 persona</b>' : `Hay <b>${n} personas</b>`) : `<b>${n}</b> people`;
 
-  return `<div class="page">
-    <div class="hero"><div class="brand"><span>4Life ${rpEsc(typeof ctName === 'function' ? ctName() : 'Colombia')}</span><span>${rpEsc(rpMonthLabel())}</span></div>
-      <h1>${es ? 'Tu red está en movimiento' : 'Your team is moving'}</h1>
-      <div class="sub">${rpEsc(rpClean(leader.name))} · ${lr.icon} ${rpEsc(getRankName(leader.rank))} · ID ${rpEsc(leader.id)}</div>
-      <div class="chips"><span class="chip">👥 ${all.length} ${es ? 'afiliados en tu red' : 'in your network'}</span><span class="chip">🔥 ${members.length} ${es ? 'cerca de avanzar' : 'close to advancing'}</span></div></div>
-    <div class="body">
-      <div class="kpis"><div class="kpi"><small>${es ? 'Afiliados en la red' : 'Network'}</small><b>${all.length}</b></div>
-        <div class="kpi"><small>${es ? 'Activos (VP ≥ 100)' : 'Active'}</small><b>${active}</b></div>
-        <div class="kpi"><small>${es ? 'Casi listos (≥ 80%)' : 'Almost there'}</small><b>${ready}</b></div>
-        <div class="kpi"><small>${es ? 'En camino (50–79%)' : 'On the way'}</small><b>${close}</b></div></div>
-      <div class="box motiv"><h3>💬 ${es ? 'Mensaje para ti' : 'A message for you'}</h3>${es
-        ? `${rpEsc(first)}, ${members.length ? `estas <b>${members.length}</b> personas de tu red están cerca de su siguiente rango. Una llamada, un mensaje o una reunión de apoyo esta semana puede ser lo que les falta para lograrlo.` : 'este mes revisa a tu red y acompaña a quienes más lo necesitan.'}`
-        : `${members.length} people in your team are close to their next rank.`}</div>
-      <h2>${es ? 'A quién motivar y qué les falta' : 'Who to motivate and what they need'}</h2>
-      ${members.length ? `<table><thead><tr><th>${es ? 'Afiliado' : 'Affiliate'}</th><th>${es ? 'Rango actual' : 'Current'}</th><th>${es ? 'Meta' : 'Goal'}</th><th>${es ? 'Avance' : 'Progress'}</th><th>${es ? 'Probabilidad por rango' : 'Probability per rank'}</th><th>${es ? 'Lo que falta' : 'Missing'}</th></tr></thead><tbody>${rows}</tbody></table>`
-        : `<div class="box note">${es ? 'Ningún afiliado cumple los criterios elegidos.' : 'No one matches the criteria.'}</div>`}
-      <div class="box todo"><h3>✅ ${es ? 'Cómo ayudarles' : 'How to help'}</h3><ul>
-        <li>${es ? 'Empieza por los de mayor avance: son los que más rápido se convierten en logros.' : 'Start with the highest progress.'}</li>
-        <li>${es ? 'Pregunta por su mayor obstáculo (volumen personal, inscritos o piernas) y ayúdales con un plan simple.' : 'Ask about their main obstacle.'}</li>
-        <li>${es ? 'Agenda una llamada corta o reunión de equipo antes del cierre.' : 'Schedule a short call before the close.'}</li></ul></div>
-      <div class="box note">${es ? 'Criterios del reporte' : 'Criteria'}: ${rpEsc(crit)}. ${es ? 'Cifras del Target Report del mes en curso.' : ''}</div>
-    </div>${rpFoot(rpClean(leader.name))}</div>${rpLeaderDetailPage(leader, members)}`;
+  return `${rpTop()}
+    <div class="hero"><div class="txt"><h1>${es ? `Tu red, ${first}` : `Your team, ${first}`}</h1><div class="who">${rpEsc(name)} · ID ${rpEsc(leader.id)}</div>
+      <p class="msg">${n ? `${people} ${es ? 'de tu red en camino a su siguiente rango. Una llamada tuya esta semana puede ser lo que les falta.' : 'in your team are on the way to their next rank. A call from you this week can make the difference.'}`
+        : (es ? 'Este mes acompaña a quienes más lo necesitan.' : 'Support those who need it most this month.')}</p>
+      <div class="path"><span>${lr.icon} ${rpEsc(getRankName(leader.rank))}</span></div></div>
+      ${all.length ? rpRing(Math.round(active / all.length * 100), es ? 'activos' : 'active') : ''}</div>
+    <div class="strip"><div><small>${es ? 'Afiliados en tu red' : 'Network'}</small><b>${rpNum(all.length)}</b></div>
+      <div><small>${es ? 'Activos' : 'Active'}</small><b>${rpNum(active)}</b><u>VP ≥ 100</u></div>
+      <div><small>${es ? 'En este reporte' : 'In this report'}</small><b>${rpNum(n)}</b></div>
+      <div><small>${es ? 'Cierre del mes' : 'Month close'}</small><b class="sm">${left > 0 ? (es ? `${left === 1 ? 'Queda 1 día' : `Quedan ${left} días`}` : `${left} days left`) : (es ? 'Es hoy' : 'Today')}</b></div></div>
+    ${n ? `<div class="keep"><h2>${es ? 'Cómo va tu equipo' : 'How your team is doing'}</h2><div class="split">${groups.map(g => `<i style="width:${g[1] / n * 100}%; background:${g[2]}"></i>`).join('')}</div>
+        <div class="legend">${groups.map(g => `<span><i style="background:${g[2]}"></i>${g[0]}: <b>${g[1]}</b></span>`).join('')}</div></div>
+      <h2>${es ? 'A quién llamar y qué le falta' : 'Who to call and what they need'}<small>${es ? 'de mayor a menor avance' : 'highest progress first'}</small></h2>
+      <table class="t"><thead><tr><th style="width:25%">${es ? 'Afiliado' : 'Affiliate'}</th><th style="width:22%">${es ? 'Rango y meta' : 'Rank and goal'}</th><th style="width:19%">${es ? 'Avance' : 'Progress'}</th><th class="num" style="width:12%; padding-right:16px">${es ? 'Prob. 3 meses' : '3-mo prob.'}</th><th>${es ? 'Lo que falta' : 'Missing'}</th></tr></thead><tbody>${rows}</tbody></table>`
+      : `<div class="info">${es ? 'Ningún afiliado cumple los criterios elegidos. Baja el porcentaje de avance al generar el reporte.' : 'No one matches the criteria. Lower the progress filter.'}</div>`}
+    <div class="keep">${n ? `<h2>${es ? 'Cómo ayudarles' : 'How to help'}</h2><ol class="plan">
+      <li>${es ? 'Empieza por los de mayor avance: son los que más rápido lo logran.' : 'Start with the highest progress.'}</li>
+      <li>${es ? 'Pregunta por lo que les falta y acuerden un paso concreto con fecha.' : 'Ask what is missing and agree on one step with a date.'}</li>
+      <li>${es ? 'Haz seguimiento antes del cierre del mes.' : 'Follow up before the month closes.'}</li></ol>` : ''}
+    ${rpNote(`${es ? 'Incluye' : 'Includes'}: ${rpEsc(crit)}. ${es ? 'Cifras del Target Report del mes en curso. Las probabilidades son estimaciones, no garantías.' : 'Current Target Report. Probabilities are estimates, not guarantees.'}`)}</div>
+    ${rpLeaderDetail(members)}`;
 }
 
 function rpLeaderMessage(leader, count) {

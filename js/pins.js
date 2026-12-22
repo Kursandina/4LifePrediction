@@ -1,7 +1,6 @@
 // Pines de rango pequeños.
-// Si existe img/ranks/<rankId>.png (o .webp/.svg según PIN_EXT) se usa el pin original de 4Life;
-// si no, se dibuja una insignia SVG con el color del rango. Los ids son los de RANKS (p. ej. diamond_elite).
-const PIN_EXT = 'png';
+// Se usa el pin original de 4Life (img/ranks/<rankId>.webp, 192 px); si no carga, se dibuja una insignia SVG con el color del rango. Los ids son los de RANKS (p. ej. diamond_elite).
+const PIN_EXT = 'webp';
 
 function rankPinSvg(rankId) {
   const r = RANKS.find(x => x.id === rankId) || RANKS[0];
@@ -22,16 +21,15 @@ function rankPinFallback(img) {
   if (img.parentNode) img.parentNode.replaceChild(holder.firstElementChild, img);
 }
 
-let PIN_IMAGES = false;   // se activa solo si existen los pines originales en img/ranks/
+const PIN_IMAGES = true;
 
 function rankPin(rankId) {
   const r = RANKS.find(x => x.id === rankId);
   if (!r || r.id === 'affiliate') return r ? r.icon : '';
   if (!PIN_IMAGES) return `<span class="rank-pin">${rankPinSvg(rankId)}</span>`;
-  return `<span class="rank-pin"><img src="img/ranks/${rankId}.${PIN_EXT}" data-rank="${rankId}" alt="${r.name.es}" title="${r.name.es}" loading="lazy" onerror="rankPinFallback(this)"></span>`;
+  return `<span class="rank-pin"><img src="/img/ranks/${rankId}.${PIN_EXT}" data-rank="${rankId}" alt="${r.name.es}" title="${r.name.es}" loading="lazy" onerror="rankPinFallback(this)"></span>`;
 }
 
 function applyRankPins() { RANKS.forEach(r => { if (r.id !== 'affiliate') r.icon = rankPin(r.id); }); }
 applyRankPins();
 
-// Pines SVG integrados: sin sonda externa para evitar 404 cuando no se incluyen archivos PNG en img/ranks/.

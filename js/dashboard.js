@@ -157,6 +157,62 @@ function dbFlowSvg() {
 }
 
 // ───────────── Página ─────────────
+// ───────────── Qué cambió desde la carga anterior (store.changes, calculado en changes.py) ─────────────
+const DB_CHANGES = {
+  rankUp: { es: 'Subieron de rango', en: 'Ranked up', color: 'var(--success)', txt: r => `${dbRank(r[1])} → ${dbRank(r[2])}` },
+  near: { es: 'Quedaron cerca de su meta', en: 'Now close to their goal', color: 'var(--primary)', txt: r => `${r[1] ? dbRank(r[1]) + ' · ' : ''}${r[2]}% ${dbL('de lograrlo en 3 meses', 'likely within 3 months')}` },
+  activated: { es: 'Llegaron a 100 VP', en: 'Reached 100 PV', color: 'var(--teal)', txt: r => `${dbFmt(r[1])} → ${dbFmt(r[2])} VP` },
+  stopped: { es: 'Dejaron de estar activos', en: 'Stopped being active', color: 'var(--danger)', txt: r => `${dbFmt(r[1])} → ${dbFmt(r[2])} VP` },
+  dropped: { es: 'Bajaron de 100 VP este mes', en: 'Fell below 100 PV this month', color: 'var(--amber)', txt: r => `${dbFmt(r[1])} → ${dbFmt(r[2])} VP` },
+  new: { es: 'Nuevos en los reportes', en: 'New in the reports', color: 'var(--text-secondary)', txt: r => `${dbFmt(r[2])} VP` },
+};
+function dbRank(id) { return id && RANKS.some(r => r.id === id) ? getRankName(id) : '—'; }
+function dbChangeKeys() {
+  const c = store.changes;
+  return c && c.counts ? Object.keys(DB_CHANGES).filter(k => c.counts[k]) : [];
+}
+function dbPickChange(k) {
+  DB.change = k;
+  const el = document.getElementById('dbChanges');
+  if (el) el.outerHTML = dbChangesCard();
+}
+function dbChangesCard() {
+  const c = store.changes, keys = dbChangeKeys();
+  if (!keys.length) return '';
+  const sel = keys.includes(DB.change) ? DB.change : keys[0], def = DB_CHANGES[sel];
+  const rows = c.lists[sel], want = new Set(rows.slice(0, 12).map(r => r[0]));
+  const byId = new Map(store.affiliates.filter(a => want.has(a.id)).map(a => [a.id, a]));
+  const since = bogFormat(c.since, AppState.currentLang === 'es' ? 'es-CO' : 'en-US', { dateStyle: 'medium', timeStyle: 'short' }, Boolean(typeof AUTH !== 'undefined' && AUTH.cfg && AUTH.cfg.serverless));
+  return `
+    <div class="card" id="dbChanges" style="margin-bottom:18px;">
+      <div class="card-header"><div>
+        <div class="card-title">${dbL('Qué cambió desde la carga anterior', 'What changed since the previous upload')}</div>
+        <div class="card-subtitle">${dbL('Comparado con los datos de', 'Compared with data from')} ${dbMonthShort(c.fromMonth)}${since ? ` · ${dbL('cargados el', 'uploaded')} ${dbEsc(since)}` : ''}${sel === 'stopped' && c.closedMonth ? ` · ${dbL('al cierre de', 'at the close of')} ${dbMonthShort(c.closedMonth)}` : ''}</div>
+      </div><button class="btn btn-ghost btn-sm" onclick="dbExportChanges()">📊 Excel</button></div>
+      <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px;">
+        ${keys.map(k => `<button class="btn btn-xs ${k === sel ? 'btn-primary' : 'btn-secondary'}" onclick="dbPickChange('${k}')">${dbL(DB_CHANGES[k].es, DB_CHANGES[k].en)} (${dbFmt(c.counts[k])})</button>`).join('')}
+      </div>
+      <div style="display:grid; grid-template-columns:repeat(auto-fill, minmax(260px, 1fr)); gap:4px 14px;">
+        ${rows.slice(0, 12).map(r => {
+          const a = byId.get(r[0]);
+          return `<div class="spark-row" ${a ? `onclick="navigateTo('affiliate-detail', '${dbEsc(r[0])}')"` : ''}>
+            <div class="spark-meta"><div class="spark-name">${dbEsc(a ? a.name : 'ID ' + r[0])}</div>
+              <div class="spark-sub" style="color:${def.color}; font-weight:600;">${def.txt(r)}</div></div></div>`;
+        }).join('')}
+      </div>
+      ${c.counts[sel] > 12 ? `<p style="font-size:0.75rem; color:var(--text-muted); margin:10px 0 0;">${dbL(`Se muestran 12 de ${dbFmt(c.counts[sel])}. El Excel trae ${c.counts[sel] > rows.length ? `los ${dbFmt(rows.length)} principales` : 'todos'}.`, `Showing 12 of ${dbFmt(c.counts[sel])}. Excel has ${c.counts[sel] > rows.length ? `the top ${dbFmt(rows.length)}` : 'all of them'}.`)}</p>` : ''}
+    </div>`;
+}
+function dbExportChanges() {
+  const byId = new Map(store.affiliates.map(a => [a.id, a]));
+  const rows = dbChangeKeys().flatMap(k => store.changes.lists[k].map(r => {
+    const a = byId.get(r[0]) || {};
+    return { 'Cambio': DB_CHANGES[k].es, 'ID': r[0], 'Nombre': a.name || '', 'Detalle': DB_CHANGES[k].txt(r), 'Teléfono': a.phone || '',
+      'Departamento': a.department || '', 'Matriculador': a.enrollerName || '' };
+  }));
+  downloadRows(rows, 'Que cambio', '4life_que_cambio');
+}
+
 function renderDashboard() {
   const hasData = store.affiliates.length > 0;
   if (!hasData) {
@@ -474,6 +530,7 @@ function renderDashboard() {
     </div>
     ${kpis}
     ${dbSrc('kpis')}
+    ${dbChangesCard()}
     ${curPanel}
     ${insight}
     <div class="bento-masonry" id="dbMasonry">

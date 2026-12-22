@@ -9,8 +9,8 @@ que realmente pasó (¿alcanzó un nuevo pico de rango?) y se calcula Brier, AUC
 import glob
 import json
 import os
-from datetime import datetime
 
+import clock
 import predictor
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -50,7 +50,7 @@ def save_snapshot(month, affiliates, rank_by_id, snap_dir=None):
         items[a['id']] = [peak_order(a, rank_by_id), pr.get('1', 0), pr.get('3', 0), pr.get('6', 0), tgt]
     path = os.path.join(snap_dir, f'{month}.json')
     with open(path, 'w', encoding='utf-8') as f:
-        json.dump({'month': month, 'generatedAt': datetime.now().isoformat(timespec='seconds'),
+        json.dump({'month': month, 'generatedAt': clock.iso(),
                    'count': len(items), 'items': items}, f, separators=(',', ':'))
     return path
 
@@ -181,7 +181,7 @@ def evaluate_accuracy(current_month, affiliates, rank_by_id, snap_dir=None):
     out['reliability'] = bins
 
     # Bitácora histórica mes vs. mes (se persiste para ver aciertos vs. sorpresas a lo largo de los cierres)
-    now_iso = datetime.now().isoformat(timespec='seconds')
+    now_iso = clock.iso()
     by_key = {(e.get('evaluatedMonth'), e.get('snapshot')): e for e in history_log if isinstance(e, dict)}
     for m in by_month:
         by_key[(m['evaluatedMonth'], m['snapshot'])] = {

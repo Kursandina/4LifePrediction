@@ -15,12 +15,15 @@ const TARGET_LEGS = ['BuildEliteLegs', 'DiamLegs', 'DiamEliteLegs', 'PresLegs', 
   'SilverEliteLegs', 'GoldLegs', 'GoldEliteLegs', 'PlatLegs', 'PlatEliteLegs'];
 const FLOAT_RE = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
 
+const THOUSANDS_RE = /^[+-]?[1-9]\d{0,2}(?:(?:,\d{3})+|(?:\.\d{3}){2,})$/;   // 1,234 · 1,234,567 · 1.234.567
+
 const txt = v => (v == null ? '' : String(v)).trim();
 
 function cleanNum(v) {
   if (v === undefined || v === '' || v === '0') return 0;
   let s = v.trim();
-  if (s.includes(',')) {
+  if (THOUSANDS_RE.test(s)) s = s.replace(/[.,]/g, '');
+  else if (s.includes(',')) {
     if (s.includes('.')) {
       s = s.lastIndexOf('.') > s.lastIndexOf(',') ? s.replace(/,/g, '') : s.replace(/\./g, '').replace(/,/g, '.');
     } else s = s.replace(/,/g, '.');

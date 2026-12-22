@@ -147,6 +147,11 @@ def snap_dir(code=None):
     return os.path.join(storage.data_dir(), 'snapshots' + _suffix(code))
 
 
+def followups_file(code=None):
+    code = code or current()
+    return os.path.join(storage.data_dir(), f'followups{_suffix(code)}.json')
+
+
 def import_dir(code=None):
     """Carpeta opcional 'import/' (o 'import/<CODE>/' para los demás países)."""
     code = code or current()

@@ -2,6 +2,17 @@
 // Cada país tiene sus propios reportes y dataset en el servidor; aquí solo se elige cuál se está viendo.
 const CT = { code: null, list: [], default: 'CO', canCreate: false, loaded: false };
 
+// ───────────── Hora oficial: Colombia (America/Bogota, UTC-5 fijo), sin importar la zona del equipo ─────────────
+// Date cuyos getHours()/getDate()/getMonth()… dan la hora de Bogotá. Solo para leer el calendario, no como instante real.
+function bogNow() { const d = new Date(); return new Date(d.getTime() + (d.getTimezoneOffset() - 300) * 60000); }
+function bogToday() { return new Date(Date.now() - 300 * 60000).toISOString().slice(0, 10); }
+// Muestra un instante en hora de Bogotá. Los datos anteriores no traían zona: en la nube eran UTC; en local, hora del equipo.
+function bogFormat(iso, locale, opts, naiveIsUtc) {
+  const zoned = /(Z|[+-]\d{2}:?\d{2})$/.test(iso);
+  const d = new Date(zoned || !naiveIsUtc ? iso : iso + 'Z');
+  return isNaN(d) ? '' : d.toLocaleString(locale, { ...opts, timeZone: 'America/Bogota' });
+}
+
 (function () {
   const KEY = '4life_country';
   try { CT.code = (new URLSearchParams(location.search).get('country') || localStorage.getItem(KEY) || '').toUpperCase() || null; } catch (e) { /* sin almacenamiento */ }
@@ -85,8 +96,9 @@ function ctImportBadge() {
   const badge = document.createElement('div');
   badge.id = 'ctImportBadge';
   badge.style.cssText = 'display:inline-flex; align-items:center; gap:8px; margin-top:6px; padding:5px 12px; border-radius:999px; background:rgba(99,102,241,.12); font-weight:700; font-size:0.85rem;';
-  badge.textContent = (ctCurrent().flag || '') + ' ' + ((typeof AppState !== 'undefined' && AppState.currentLang === 'en') ? 'Importing for ' : 'Importando para ') + ctName() +
+  badge.textContent = ((typeof AppState !== 'undefined' && AppState.currentLang === 'en') ? 'Importing for ' : 'Importando para ') + ctName() +
     (CT.list.length > 1 ? ' · ' + ((typeof AppState !== 'undefined' && AppState.currentLang === 'en') ? 'each country has its own reports; switch country at the top right' : 'cada país tiene sus propios reportes; cambia de país arriba a la derecha') : '');
+  badge.insertAdjacentHTML('afterbegin', ctFlag(ctCurrent()));
   h1.parentElement.appendChild(badge);
   if (!ctCanEdit()) {
     const en = typeof AppState !== 'undefined' && AppState.currentLang === 'en';
@@ -107,18 +119,56 @@ window.addEventListener('DOMContentLoaded', () => {
   if (area) new MutationObserver(ctImportBadge).observe(area, { childList: true });
 });
 
+// Bandera como imagen (img/flags): Windows no dibuja los emojis de banderas, solo muestra las letras.
+// El país sale del emoji configurado y no del código: "CA" aquí es Centroamérica (🌎), no Canadá.
+function ctFlag(c, h = 15) {
+  const emoji = c.flag || '';
+  const letters = [...emoji].map(ch => ch.codePointAt(0) - 0x1F1E6).filter(n => n >= 0 && n < 26);
+  const iso = letters.length === 2 ? String.fromCharCode(...letters.map(n => 97 + n))
+    : (!emoji || emoji.startsWith('🏳')) && /^[A-Z]{2}$/.test(c.code || '') ? c.code.toLowerCase() : '';
+  const fallback = `<span style="font-size:${h + 1}px; line-height:1;">🌎</span>`;
+  if (!iso) return `<span class="ct-flag" aria-hidden="true">${fallback}</span>`;
+  return `<span class="ct-flag" aria-hidden="true"><img src="/img/flags/${iso}.svg" alt="" width="${Math.round(h * 1.5)}" height="${h}" onerror="this.outerHTML='🌎'"></span>`;
+}
+
+function ctEsc(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+
 function ctDecorate() {
   if (!CT.loaded || CT.list.length < 1) return;
   const right = document.querySelector('#mainHeader .header-right');
   if (!right || right.querySelector('#ctSelect')) return;
-  const wrap = document.createElement('label');
-  wrap.title = 'País';
-  wrap.style.cssText = 'display:flex; align-items:center; gap:6px; font-size:0.82rem; color:var(--text-secondary);';
-  const many = CT.list.length > 1;
+  const cur = ctCurrent(), many = CT.list.length > 1;
+  const label = `${ctFlag(cur)}<span class="ct-name">${ctEsc(cur.name)}</span>`;
+  const wrap = document.createElement('div');
+  wrap.className = 'ct-picker';
   wrap.innerHTML = many
-    ? `<select id="ctSelect" onchange="ctSet(this.value)" aria-label="País" style="padding:7px 10px; border-radius:var(--radius-md, 10px); border:1px solid var(--border, #d9dce3); background:var(--bg-card, #fff); color:var(--text-primary, #111); font-weight:600; cursor:pointer;">
-         ${CT.list.map(c => `<option value="${c.code}" ${c.code === CT.code ? 'selected' : ''}>${c.flag || ''} ${c.name}</option>`).join('')}
-       </select>`
-    : `<span id="ctSelect" style="font-weight:600;">${ctCurrent().flag || ''} ${ctName()}</span>`;
+    ? `<button type="button" id="ctSelect" class="ct-btn" aria-haspopup="listbox" aria-expanded="false" aria-label="País: ${ctEsc(cur.name)}" title="${ctEsc(cur.name)}">${label}
+         <svg class="ct-caret" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M2 3.5 5 6.5 8 3.5"/></svg></button>
+       <div class="ct-menu" role="listbox" aria-label="País" hidden>${CT.list.map(c => `<button type="button" role="option" class="ct-option" data-code="${ctEsc(c.code)}" aria-selected="${c.code === cur.code}">
+         ${ctFlag(c, 17)}<span>${ctEsc(c.name)}</span>${c.code === cur.code ? '<span class="ct-check" aria-hidden="true">✓</span>' : ''}</button>`).join('')}</div>`
+    : `<span id="ctSelect" class="ct-btn" title="${ctEsc(cur.name)}" style="cursor:default;">${label}</span>`;
   right.insertBefore(wrap, right.firstChild);
+  if (!many) return;
+  const btn = wrap.querySelector('.ct-btn'), menu = wrap.querySelector('.ct-menu'), opts = [...menu.children];
+  const toggle = open => {
+    menu.hidden = !open;
+    btn.setAttribute('aria-expanded', String(open));
+    if (open) (opts.find(o => o.getAttribute('aria-selected') === 'true') || opts[0]).focus();
+  };
+  btn.onclick = () => toggle(menu.hidden);
+  menu.onclick = e => { const o = e.target.closest('.ct-option'); if (o) { toggle(false); ctSet(o.dataset.code); } };
+  wrap.onkeydown = e => {
+    if (e.key === 'Escape' && !menu.hidden) { toggle(false); btn.focus(); return; }
+    const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    if (menu.hidden) return toggle(true);
+    opts[(opts.indexOf(document.activeElement) + step + opts.length) % opts.length].focus();
+  };
+  wrap.addEventListener('focusout', e => { if (e.relatedTarget && !wrap.contains(e.relatedTarget)) toggle(false); });
 }
+document.addEventListener('click', e => {
+  const w = document.querySelector('.ct-picker');
+  const m = w && !w.contains(e.target) && w.querySelector('.ct-menu:not([hidden])');
+  if (m) { m.hidden = true; w.querySelector('.ct-btn').setAttribute('aria-expanded', 'false'); }
+});

@@ -24,7 +24,9 @@ import re
 import smtplib
 import ssl
 import time
-from datetime import datetime, timedelta
+from datetime import timedelta
+
+import clock
 from email.message import EmailMessage
 from email.utils import formataddr, make_msgid
 
@@ -235,7 +237,7 @@ def _p1(a):
 
 
 def _days_left(today=None):
-    today = today or datetime.now()
+    today = today or clock.now()
     nxt = (today.replace(day=28) + timedelta(days=4)).replace(day=1)
     return (nxt - timedelta(days=1)).day - today.day
 
@@ -365,7 +367,7 @@ def build_message(kind, a, cfg, ctx=None):
     target = a.get('targetRank') or ev.get('targetRank') or 'el siguiente rango'
     current = ev.get('currentRank') or a.get('rankId') or ''
     req_prog = int(round(ev.get('progress') or 0))
-    now = datetime.now()
+    now = clock.now()
     last_day = ((now.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)).day
     deadline = f"{last_day} de {MONTHS_ES[now.month - 1]}"
     enroller = a.get('enrollerName') or a.get('leaderName') or ''
@@ -442,7 +444,7 @@ def _html_to_text(h):
 
 # ───────────────────────── Plan y envío ─────────────────────────
 def _sent_recently(log, aff_id, kind, days):
-    cutoff = (datetime.now() - timedelta(days=days)).isoformat()
+    cutoff = (clock.now() - timedelta(days=days)).strftime('%Y-%m-%dT%H:%M:%S')
     for r in reversed(log):
         if r.get('id') == aff_id and r.get('kind') == kind and r.get('status') == 'sent' and r.get('ts', '') >= cutoff:
             return True
@@ -450,7 +452,7 @@ def _sent_recently(log, aff_id, kind, days):
 
 
 def _sent_today(log):
-    today = datetime.now().strftime('%Y-%m-%d')
+    today = clock.now().strftime('%Y-%m-%d')
     return sum(1 for r in log if r.get('status') == 'sent' and r.get('ts', '').startswith(today))
 
 
@@ -607,7 +609,7 @@ def send_campaign(kind, live=False, only_ids=None, limit=None, cfg=None, dataset
         for p in batch:
             it = p['_item']
             subject, html_body, text_body = build_message(kind, it['aff'] or {}, cfg, it['ctx'])
-            entry = {'ts': datetime.now().isoformat(timespec='seconds'), 'id': p['id'], 'kind': kind,
+            entry = {'ts': clock.now().strftime('%Y-%m-%dT%H:%M:%S'), 'id': p['id'], 'kind': kind,
                      'name': p['name'], 'email': p['email'], 'subject': subject}
             result['attempted'] += 1
             if not really_live:

@@ -249,3 +249,14 @@ Al soltar los reportes en *Importar Datos* en la nube, el navegador hace el trab
 Si el navegador no soporta esta vía, la app usa automáticamente la subida de archivos anterior. El flujo local (carpeta `import/` o arrastrar) no cambia.
 
 Pruebas: `pip install -r requirements.txt mongomock` y `python -m unittest test_engine` (las de importación directa requieren Node).
+
+**Hora:** todo el proyecto usa la hora de Colombia (America/Bogota): `clock.py` en el servidor y `bogNow()`/`bogToday()` en `js/countries.js`.
+
+## ✅ Validación, seguimiento y cambios entre cargas
+
+* **Validación previa** (`changes.review`): antes de procesar se compara el Target Report con la carga anterior (mes, personas, VP total). Si algo no cuadra (archivo viejo, incompleto, de otro país o con números mal leídos), no se toca nada hasta que alguien pulse *Procesar de todos modos*.
+* **Qué cambió** (`changes.diff`): el Dashboard muestra quién subió de rango, quedó cerca de su meta, llegó a 100 VP, dejó de estar activo o es nuevo. Viaja dentro del dataset (`changes`).
+* **Seguimiento compartido** (`followups.py`, `/api/followups`): lo que se marca en *Qué hacer hoy* lo ve todo el equipo con acceso al país. En MongoDB, colección `followups`; en local, `data/followups.json`.
+* **Reportes PDF** (`js/reports.js`): el contenido fluye y se adapta a Carta o A4, sin alturas fijas.
+* **Banderas**: `img/flags/` (country-flag-icons, licencia MIT).
+* **Pines de rango**: `img/ranks/<id>.webp` (192 px). Para cambiar uno, reemplaza el archivo con el mismo nombre.

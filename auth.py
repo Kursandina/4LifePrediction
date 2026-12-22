@@ -25,6 +25,7 @@ import threading
 import time
 import urllib.request
 
+import clock
 import storage
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -295,7 +296,7 @@ def set_user(email, role, by, countries=None, edit_countries=None):
     users = [u for u in _load_users_raw() if str(u['email']).lower() != email]
     users.append({'email': email, 'role': role, 'countries': _norm_countries(countries),
                   'editCountries': _norm_edit(edit_countries),
-                  'addedBy': by, 'addedAt': time.strftime('%Y-%m-%d %H:%M:%S')})
+                  'addedBy': by, 'addedAt': clock.stamp()})
     _save_users(users)
 
 
@@ -373,7 +374,7 @@ def read_audit(n=100):
 
 def audit(event, **kw):
     try:
-        rec = {'t': time.strftime('%Y-%m-%d %H:%M:%S'), 'event': event, **kw}
+        rec = {'t': clock.stamp(), 'event': event, **kw}
         if storage.enabled():
             storage.audit_add(rec)
             return

@@ -9,6 +9,7 @@ Qué se guarda en MongoDB:
   · blobs      — el dataset procesado (comprimido y troceado, un documento admite 16 MB) y los reportes subidos por partes.
   · snapshots  — pronósticos mensuales para medir la precisión real.
   · meta       — datos del dataset vigente.
+  · followups  — seguimiento compartido de "Qué hacer hoy" (quién contactó a quién y el resultado).
   · models     — coeficientes entrenados de los modelos de cada país (la nube solo hace inferencia con ellos).
 
 Variables de entorno:
@@ -121,6 +122,21 @@ def audit_add(rec):
 
 def audit_read(n=200):
     return [{k: v for k, v in d.items() if k != '_id'} for d in db().audit.find().sort('_id', -1).limit(n)]
+
+
+# ───────────── Seguimiento compartido ─────────────
+def followups_get(month, country=None):
+    drop = ('_id', 'scope', 'key')
+    return {d['key']: {k: v for k, v in d.items() if k not in drop}
+            for d in db().followups.find({'scope': _k(country, month)})}
+
+
+def followup_put(month, key, rec, max_log, country=None):
+    scope = _k(country, month)
+    _id = f'{scope}:{key}'
+    db().followups.update_one({'_id': _id}, {'$set': {**rec, 'scope': scope, 'key': key},
+                                             '$push': {'log': {'$each': [rec], '$slice': -max_log}}}, upsert=True)
+    return {k: v for k, v in db().followups.find_one({'_id': _id}).items() if k not in ('_id', 'scope', 'key')}
 
 
 # ───────────── Blobs troceados (dataset y reportes subidos) ─────────────
