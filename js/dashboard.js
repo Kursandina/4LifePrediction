@@ -358,6 +358,7 @@ function renderDashboard() {
   const churnOpen = churnAll.filter(a => !a.churn.secured);
   const churnSecured = churnAll.length - churnOpen.length;
   const churnExpected = churnOpen.reduce((s, a) => s + a.churn.risk / 100, 0);
+  const zeroVpStreak = churnOpen.filter(a => a.inTargetReport && (a.vp || 0) === 0 && a.churn.streak >= 3);
   const valuableOpen = churnOpen.filter(a => typeof actIsValuable === 'function' && actIsValuable(a));
   const cb = [
     { label: '< 20%', lo: 0, hi: 20, color: '#16A34A' }, { label: '20–40%', lo: 20, hi: 40, color: '#84CC16' },
@@ -379,6 +380,11 @@ function renderDashboard() {
           ${dbL(`Se esperan unas <strong>${Math.round(churnExpected)}</strong> caídas entre los ${dbFmt(churnOpen.length)} activos que aún no llegan a 100 VP este mes; ${dbFmt(churnSecured)} ya quedaron asegurados.`, `About <strong>${Math.round(churnExpected)}</strong> drops expected; ${dbFmt(churnSecured)} already secured.`)}
           ${cm && cm.auc ? dbL(` Modelo validado con los últimos 3 meses reales: AUC ${cm.auc} (0,5 = azar).`, ` Validated on the last 3 real months: AUC ${cm.auc}.`) : ''}
         </p>
+        ${zeroVpStreak.length ? `
+          <div style="margin-top:10px; padding:9px 12px; border-radius:var(--radius-sm); background:rgba(245,158,11,.12); border:1px solid rgba(245,158,11,.35); display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; font-size:0.78rem;">
+            <span><strong>⏱️ ${dbL('Alerta temprana:', 'Early alert:')}</strong> ${dbFmt(zeroVpStreak.length)} ${dbL('afiliados con racha activa (≥3 meses) siguen en 0 VP este mes.', 'affiliates with active streak (≥3 mo) still at 0 PV this month.')}</span>
+            <button class="btn btn-xs btn-secondary" onclick="AppState.todayFilter='early_retention'; navigateTo('today')">${dbL('Contactar ahora', 'Contact now')}</button>
+          </div>` : ''}
       </div>
       <div class="card">
         <div class="card-header"><div>
@@ -584,13 +590,14 @@ function dbSrcDefs() {
 }
 
 function dbSrc(key) {
+  if (typeof AppState !== 'undefined' && AppState.showStatExplanations === false) return '';
   const d = dbSrcDefs()[key];
   if (!d) return '';
   const es = AppState.currentLang === 'es';
   const rows = (es ? d.es : d.en) || d.es;
   const tags = (d.tags || []).map(t => `<span style="background:${t.c}1f; color:${t.c}; border:1px solid ${t.c}55; padding:1px 8px; border-radius:999px; font-size:0.68rem; font-weight:700;">${es ? t.es : t.en}</span>`).join(' ');
   const body = rows.map(r => `<div><strong>${dbEsc(r[0])}:</strong> ${dbEsc(r[1])}</div>`).join('');
-  return `<div class="db-src"><div class="db-src-head">ℹ️ ${dbL('De dónde salen estos datos', 'Where this data comes from')} ${tags}</div>${body}</div>`;
+  return `<div class="db-src"><div class="db-src-head">${typeof uiIcon === 'function' ? uiIcon('info', 14) : ''} ${dbL('De dónde salen estos datos', 'Where this data comes from')} ${tags}</div>${body}</div>`;
 }
 
 function dbMirrorWarn() {

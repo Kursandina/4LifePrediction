@@ -67,6 +67,11 @@ function buildWhatsAppText(a, type) {
   const bn = fc && fc.bottleneck ? fc.bottleneck : null;
   const bnTxt = bn ? `${bn.label.toLowerCase()} (faltan ${Math.round(bn.gap).toLocaleString('es-CO')})` : '';
 
+  if (type === 'early_retention') {
+    const st = (a.churn && a.churn.streak) ? a.churn.streak : 3;
+    const avg = (a.churn && a.churn.avgVP3) ? Math.round(a.churn.avgVP3) : 100;
+    return `Hola ${name} 👋 Llevas ${st} meses seguidos calificando (promedio ${avg} VP) y este mes aún apareces en 0 VP. ${when}. ¿Te ayudo a programar tu pedido de 100 VP para no perder tu racha ni rango?`;
+  }
   if (type === 'retention') {
     const { cur, prev } = vpPair(a);
     if (cur == null) return `Hola ${name} 👋 El mes pasado cerraste en ${Math.round(prev)} VP y ${when}. Para mantener tu calificación este mes necesitas 100 VP. ¿Te ayudo con tu pedido?`;
@@ -120,14 +125,25 @@ function computeTodayTasks() {
     }
 
     // 2. Retención (cayó el VP)
+    // 2. Retención temprana (racha activa >= 3 meses con 0 VP en el mes actual) y retención de VP
+    const ch = a.churn;
     const { cur: curVp, prev: prevVp } = vpPair(a);
-    if (curVp != null && prevVp >= 100 && curVp < 80) {
+    if (a.inTargetReport && (a.vp || 0) === 0 && ch && ch.streak >= 3) {
+      const streakBonus = ch.streak >= 6 ? 12 : 0;
+      const avgTxt = ch.avgVP3 ? `${Math.round(ch.avgVP3)} VP prom.` : '';
+      cands.push({
+        type: 'early_retention',
+        score: 52 + streakBonus + Math.min(22, ch.streak * 2.5) + Math.min(24, (ch.avgVP3 || 0) / 20) + urgency,
+        title: `Retención temprana · 0 VP (racha ${ch.streak}m)`,
+        reason: `Lleva ${ch.streak} meses seguidos activo (${avgTxt}) y sigue en 0 VP en el reporte actual.`,
+        action: 'Activar pedido temprano (proteger racha)'
+      });
+    } else if (curVp != null && prevVp >= 100 && curVp < 80) {
       cands.push({ type: 'retention', score: 45 + Math.min(30, (prevVp - curVp) / 4) + urgency, title: 'Recuperar VP',
         reason: `Bajó de ${Math.round(prevVp)} a ${Math.round(curVp)} VP respecto al mes pasado.`, action: 'Contactar antes del cierre' });
     }
 
     // 3. Riesgo de caída: activo el mes pasado y con alta probabilidad de no llegar a 100 VP este mes
-    const ch = a.churn;
     if (ch && !ch.secured && ch.risk >= 40 && actIsValuable(a)) {
       const hr = RANKS.find(r => r.id === a.highestRank) || RANKS[0];
       cands.push({ type: 'churn', score: 28 + ch.risk * 0.35 + Math.min(18, ch.avgVP3 / 25) + Math.min(14, (hr.level || 0) * 1.4) + urgency * 0.6,
@@ -181,7 +197,7 @@ function renderTodayPage() {
   }
   const done = todayLoadDone();
   const all = computeTodayTasks();
-  const counts = { close: 0, retention: 0, churn: 0 };
+  const counts = { close: 0, early_retention: 0, retention: 0, churn: 0 };
   all.forEach(t => { counts[t.type]++; });
   const f = AppState.todayFilter;
   const list = all.filter(t => f === 'all' || t.type === f).slice(0, 60);
@@ -189,6 +205,7 @@ function renderTodayPage() {
   const pending = all.filter(t => !done.has(todayDoneKey(t))).length;
   const typeMeta = {
     close: { icon: uiIcon('trendUp', 13), label: 'Cierre de rango', color: 'var(--success)' },
+    early_retention: { icon: uiIcon('clock', 13), label: '0 VP con racha', color: 'var(--amber)' },
     retention: { icon: uiIcon('shield', 13), label: 'Retención', color: 'var(--amber)' },
     churn: { icon: uiIcon('alert', 13), label: 'Riesgo de caída', color: 'var(--danger)' },
   };
@@ -234,7 +251,7 @@ function renderTodayPage() {
       </div>
     </div>
     <div class="card" style="padding:14px 20px; margin-bottom:16px; display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
-      ${chip('all', 'Todas', all.length)} ${chip('close', '🚀 Cierre de rango', counts.close)} ${chip('retention', '🛡️ Retención', counts.retention)} ${chip('churn', '⚠️ Riesgo de caída', counts.churn)}
+      ${chip('all', 'Todas', all.length)} ${chip('close', '🚀 Cierre de rango', counts.close)} ${chip('early_retention', '⏱️ 0 VP con racha', counts.early_retention)} ${chip('retention', '🛡️ Retención', counts.retention)} ${chip('churn', '⚠️ Riesgo de caída', counts.churn)}
       <span style="font-size:0.75rem; color:var(--text-muted); margin-left:auto;">Los teléfonos solo vienen en el Target Report; para el resto copia el mensaje y envíalo por el medio que uses.</span>
     </div>
     <div class="card" style="padding:0;">
@@ -303,6 +320,32 @@ function exportPredictionsXlsx() {
 }
 
 // ───────────── Precisión real (snapshots) ─────────────
+function exportAccuracyLogCsv() {
+  const la = store.forecastModel && store.forecastModel.liveAccuracy;
+  const log = (la && (la.historyLog || la.byMonth)) || [];
+  if (!log.length) return;
+  const esc = v => `"${String(v == null ? '' : v).replace(/"/g, '""')}"`;
+  const headers = ['Cierre Evaluado', 'Snapshot Origen', 'Meses Despues', 'Comparados', 'Avanzaron Real',
+    'Pred >=50%', 'Aciertos >=50%', 'Tasa Acierto %', 'Sorpresas (<20%)', 'AUC', 'Brier', 'Top Aciertos', 'Top Sorpresas'];
+  const lines = [headers.map(esc).join(',')];
+  log.forEach(m => {
+    const hits = (m.hitNames || []).map(x => `${x.name} (${x.p}% -> ${x.newRank || ''})`).join(' | ');
+    const surp = (m.surpriseNames || []).map(x => `${x.name} (${x.p}% -> ${x.newRank || ''})`).join(' | ');
+    lines.push([
+      m.evaluatedMonth || store.activeMonth || '', m.snapshot || '', m.monthsAhead ?? '',
+      m.compared ?? '', m.advanced ?? '', m.predHigh ?? '', m.predHighHits ?? '',
+      m.hitRate ?? '', m.surprises ?? '', m.auc ?? '', m.brier ?? '', hits, surp
+    ].map(esc).join(','));
+  });
+  const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `4life_bitacora_precision_${store.activeMonth || 'log'}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 100);
+}
+
 function renderLiveAccuracy(es) {
   const la = store.forecastModel && store.forecastModel.liveAccuracy;
   if (!la) return '';
@@ -311,9 +354,25 @@ function renderLiveAccuracy(es) {
       <p style="font-size:0.8rem; color:var(--text-muted);">${actEsc(la.message || '')} (${la.snapshots} snapshot${la.snapshots === 1 ? '' : 's'} guardado${la.snapshots === 1 ? '' : 's'}).</p>`;
   }
   const bins = (la.reliability || []).map(b => `<tr><td>${b.range}</td><td>${b.n}</td><td>${b.predicted}%</td><td><strong>${b.observed}%</strong></td></tr>`).join('');
-  const months = (la.byMonth || []).map(m => `<tr><td>${m.snapshot}</td><td>+${m.monthsAhead}</td><td>${m.compared}</td><td>${m.advanced}</td></tr>`).join('');
+  const logRowsSource = (la.historyLog && la.historyLog.length) ? la.historyLog : (la.byMonth || []);
+  const fmtList = list => (list || []).slice(0, 3).map(x => `<span class="badge" style="margin:1px 3px 1px 0; font-size:0.68rem;">${actEsc(x.name)} (${x.p}%)</span>`).join('') || '—';
+  const months = logRowsSource.map(m => `<tr>
+      <td><strong>${actEsc(m.evaluatedMonth || store.activeMonth || '')}</strong></td>
+      <td>${actEsc(m.snapshot)}</td>
+      <td>+${m.monthsAhead}</td>
+      <td>${m.compared}</td>
+      <td><strong>${m.advanced}</strong></td>
+      <td>${m.predHigh ?? '—'} / <span style="color:var(--success); font-weight:700;">${m.predHighHits ?? '—'}</span>${m.hitRate != null ? ` (${m.hitRate}%)` : ''}</td>
+      <td><span style="color:var(--amber); font-weight:700;">${m.surprises ?? 0}</span></td>
+      <td style="max-width:220px;">${fmtList(m.hitNames)}</td>
+      <td style="max-width:220px;">${fmtList(m.surpriseNames)}</td>
+    </tr>`).join('');
   return `<h4 style="margin:18px 0 6px; font-size:0.9rem;">🎯 ${es ? 'Precisión real (predicho vs. lo que pasó)' : 'Real accuracy'}</h4>
     <p style="font-size:0.8rem; color:var(--text-muted); margin:0 0 8px;">${la.n.toLocaleString()} ${es ? 'pronósticos comparados · avanzaron' : 'forecasts · advanced'} ${la.advanced} (${la.baseRate}%) · AUC <strong>${la.auc}</strong> · Brier ${la.brier} (${es ? 'ingenuo' : 'naive'} ${la.brierNaive}) · Top 10% ${es ? 'captura' : 'captures'} ${la.top10pctCapturesAdvances}%</p>
     <div class="table-scroll"><table class="data-table"><thead><tr><th>${es ? 'Prob. predicha' : 'Predicted'}</th><th>n</th><th>${es ? 'Predicho' : 'Predicted'}</th><th>${es ? 'Real' : 'Actual'}</th></tr></thead><tbody>${bins}</tbody></table></div>
-    <div class="table-scroll" style="margin-top:10px;"><table class="data-table"><thead><tr><th>Snapshot</th><th>${es ? 'Meses después' : 'Months ahead'}</th><th>${es ? 'Comparados' : 'Compared'}</th><th>${es ? 'Avanzaron' : 'Advanced'}</th></tr></thead><tbody>${months}</tbody></table></div>`;
+    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin:14px 0 6px; flex-wrap:wrap;">
+      <strong style="font-size:0.85rem;">📒 ${es ? 'Bitácora histórica mes vs. mes (Aciertos ≥50% vs. Sorpresas <20%)' : 'Month-over-month accuracy log (Hits vs. Surprises)'}</strong>
+      <button class="btn btn-secondary btn-xs" onclick="exportAccuracyLogCsv()">📥 ${es ? 'Descargar Bitácora CSV' : 'Download Log CSV'}</button>
+    </div>
+    <div class="table-scroll"><table class="data-table"><thead><tr><th>${es ? 'Cierre' : 'Closed'}</th><th>Snapshot</th><th>${es ? 'Meses' : 'Mo'}</th><th>${es ? 'Comp.' : 'Comp.'}</th><th>${es ? 'Avanzaron' : 'Advanced'}</th><th>${es ? 'Pred ≥50% / Aciertos' : 'Pred ≥50% / Hits'}</th><th>${es ? 'Sorpresas <20%' : 'Surprises <20%'}</th><th>${es ? 'Principales aciertos' : 'Top hits'}</th><th>${es ? 'Sorpresas' : 'Surprises'}</th></tr></thead><tbody>${months}</tbody></table></div>`;
 }

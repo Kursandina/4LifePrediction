@@ -171,6 +171,63 @@ def get_cached_dataset_info():
     except Exception as e:
         return {'exists': True, 'error': str(e)}
 
+
+def get_dp_cache_info():
+    """Metadatos del caché de Distributor Performance (MongoDB en nube o disco en local)."""
+    if storage.enabled():
+        try:
+            m = storage.dp_cache_meta()
+            if m:
+                return {**m, 'exists': True}
+        except Exception:
+            pass
+    return processor.get_dp_cache_info()
+
+
+def _sync_dp_cache_down():
+    """Sincroniza dp_cache.json.gz desde MongoDB al disco temporal si falta o quedó desactualizado."""
+    if not storage.enabled():
+        return
+    try:
+        m = storage.dp_cache_meta()
+        if not m:
+            return
+        local_meta = processor.get_dp_cache_info()
+        gz_path = countries.dp_cache_file()
+        if os.path.exists(gz_path) and local_meta.get('dpKey') == m.get('dpKey'):
+            return
+        gz = storage.dp_cache_gz()
+        if not gz:
+            return
+        os.makedirs(os.path.dirname(gz_path), exist_ok=True)
+        with open(gz_path, 'wb') as f:
+            f.write(gz)
+        with open(gz_path + '.meta.json', 'w', encoding='utf-8') as f:
+            json.dump({**m, 'exists': True}, f, ensure_ascii=False, separators=(',', ':'))
+    except Exception as e:
+        print(f'[dp_cache] no se pudo descargar de MongoDB: {e}')
+
+
+def _sync_dp_cache_up(result):
+    """Guarda dp_cache.json.gz en MongoDB cuando se parseó un DP nuevo o aún no existe en nube."""
+    if not storage.enabled():
+        return
+    try:
+        info = result.get('dpCacheInfo') or {}
+        if info.get('cached') and storage.dp_cache_meta():
+            return
+        gz_path = countries.dp_cache_file()
+        if not os.path.exists(gz_path):
+            return
+        with open(gz_path, 'rb') as f:
+            gz = f.read()
+        meta = processor.get_dp_cache_info()
+        meta.pop('exists', None)
+        storage.dp_cache_put(gz, meta)
+    except Exception as e:
+        print(f'[dp_cache] no se pudo subir a MongoDB: {e}')
+
+
 def describe_candidates(c):
     """Nombre, fecha y tamaño de los reportes detectados + si son más nuevos que el dataset actual."""
     ds_file = _dataset_file()
@@ -295,6 +352,7 @@ def _before_process():
     if storage.enabled():
         import snapshots
         storage.snapshots_down(snapshots.default_snap_dir())
+        _sync_dp_cache_down()
 
 
 def _after_process(result, keep=(), meta_extra=None):
@@ -318,6 +376,7 @@ def _after_process(result, keep=(), meta_extra=None):
             raw = f.read()
         storage.dataset_put(raw, meta)
     storage.snapshots_up(snapshots.default_snap_dir())
+    _sync_dp_cache_up(result)
     storage.uploads_clear(keep_names=keep)          # el Distributor Performance usado se conserva para el próximo Target
     _uploads_sig.pop(countries.current(), None)
     udir = _uploads_dir()
@@ -342,8 +401,9 @@ def _execute_process(target_f, dp_f, force=False, progress=None, updated_by=None
                          f'Parece un archivo viejo; si es intencional, procésalo con "forzar".')
     result = processor.run_integration(target_f, dp_f, progress=progress)
     _cached_info.clear()
-    _after_process(result, keep=(os.path.basename(dp_f),), meta_extra={
-        'updatedBy': updated_by, 'targetFile': os.path.basename(target_f), 'dpFile': os.path.basename(dp_f),
+    dp_name = os.path.basename(dp_f) if dp_f else ((result.get('dpCacheInfo') or {}).get('dpFile') or 'DP caché')
+    _after_process(result, keep=(os.path.basename(dp_f),) if dp_f else (), meta_extra={
+        'updatedBy': updated_by, 'targetFile': os.path.basename(target_f), 'dpFile': dp_name,
     })
     result['exportFile'] = _export_dataset()
     dp_last = (result.get('monthsTracked') or [None])[0]
@@ -365,9 +425,10 @@ def _run_process_thread(target_f, dp_f, force, country=None, updated_by=None):
 
     try:
         result, total_t, warning = _execute_process(target_f, dp_f, force=force, progress=prog, updated_by=updated_by)
+        dp_name = os.path.basename(dp_f) if dp_f else ((result.get('dpCacheInfo') or {}).get('dpFile') or 'DP caché')
         _PROC.update({'country': countries.current(), 'result': {'activeMonth': result.get('activeMonth'), 'stats': result.get('stats'),
                                  'seconds': round(total_t, 1), 'targetFile': os.path.basename(target_f),
-                                 'dpFile': os.path.basename(dp_f), 'exportFile': result.get('exportFile')},
+                                 'dpFile': dp_name, 'exportFile': result.get('exportFile')},
                       'warning': warning, 'error': None, 'pct': 100, 'stage': 'Listo'})
     except Exception as e:
         import traceback
@@ -820,8 +881,10 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
         if parsed.path == '/api/status':
             candidates = find_candidate_files()
             dataset_info = get_cached_dataset_info()
+            dp_cache_info = get_dp_cache_info()
             if not self._admin_ok():
                 return self.send_json({'serverStatus': 'running', 'dataset': dataset_info,
+                                       'dpCache': {'exists': bool(dp_cache_info.get('exists'))},
                                        'detectedFiles': {'targetReport': None, 'distributorPerformance': None},
                                        'detectedInfo': {}, 'process': {}})
 
@@ -832,6 +895,7 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
                 'country': countries.current(),
                 'storageEnabled': storage.enabled(),
                 'dataset': dataset_info,
+                'dpCache': dp_cache_info,
                 'detectedFiles': candidates,
                 'detectedInfo': describe_candidates(candidates),
                 'process': dict(_PROC),
@@ -970,7 +1034,8 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
         if parsed.path == '/api/process' and (parse_qs(parsed.query).get('async') or ['0'])[0] == '1':
             candidates = find_candidate_files()
             target_f, dp_f = candidates['targetReport'], candidates['distributorPerformance']
-            if not target_f or not dp_f:
+            dp_cache_ok = bool(get_dp_cache_info().get('exists'))
+            if not target_f or (not dp_f and not dp_cache_ok):
                 return self.send_json({'started': False, 'message': 'No se encontraron ambos archivos (Target Report y Distributor Performance).',
                                        'detected': candidates}, status=400)
             with _PROC_LOCK:
@@ -989,8 +1054,9 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
                 candidates = find_candidate_files()
                 target_f = candidates['targetReport']
                 dp_f = candidates['distributorPerformance']
+                dp_cache_ok = bool(get_dp_cache_info().get('exists'))
 
-                if not target_f or not dp_f:
+                if not target_f or (not dp_f and not dp_cache_ok):
                     return self.send_json({
                         'success': False,
                         'message': 'No se encontraron ambos archivos (Target Report y Distributor Performance).',

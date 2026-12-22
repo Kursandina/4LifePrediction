@@ -124,7 +124,7 @@ async function iaProcess(force, host) {
       res = st.result || {};
       warning = st.warning || null;
     }
-    await store.loadFromServerDataset();
+    await store.loadFromServerDataset(true);
     iaRefreshCoverage();
     IA.status = null;
     iaPaint(host, `<div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
@@ -270,7 +270,7 @@ async function iaUploadFiles(fileList, host) {
   }
   IA.status = null;
   if (got.dataset) {                       // dataset ya procesado en local: no hay nada que procesar en la nube
-    const ok = await store.loadFromServerDataset();
+    const ok = await store.loadFromServerDataset(true);
     iaRefreshCoverage();
     iaPaint(host, `<div style="font-weight:800; color:var(--success);">✅ ${iaL('Dataset instalado', 'Dataset installed')}: ${iaEsc(got.dataset)}</div>
       <div style="font-size:0.78rem; color:var(--text-secondary); margin-top:2px;">${iaL('Se cargó sin procesar nada en la nube.', 'Loaded without processing anything in the cloud.')}</div>
@@ -282,9 +282,10 @@ async function iaUploadFiles(fileList, host) {
   let hasBoth = Boolean(got.target && got.dp);
   if (!hasBoth) {
     try {
-      const st = await iaFetchStatus();
+      const st = await iaFetchStatus(true);
       const df = (st && st.detectedFiles) || {};
-      if (df.targetReport && df.distributorPerformance) hasBoth = true;
+      const dpReady = Boolean(df.distributorPerformance || (st && st.dpCache && st.dpCache.exists));
+      if (df.targetReport && dpReady) hasBoth = true;
     } catch (e) { /* seguir con el mensaje parcial */ }
   }
   if (hasBoth) {

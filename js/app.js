@@ -9,6 +9,7 @@ const AppState = {
   currentLang: localStorage.getItem('4life_lang') || 'es',
   currentTheme: localStorage.getItem('4life_theme') || 'light',
   sidebarCollapsed: localStorage.getItem('4life_sidebar_collapsed') === '1',
+  showStatExplanations: localStorage.getItem('4life_show_explanations') !== '0',
   selectedAffiliate: null,
   selectedLeader: null,
   trendMetric: 'avgLP3',     // 'avgLP3' | 'active' | 'ready'
@@ -65,6 +66,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
 async function initApp() {
   applySidebarState();
+  applyExplanationsState();
   renderSidebar();
   renderHeader();
 
@@ -175,6 +177,9 @@ function navigateTo(page, data = null) {
     case 'today':
       contentArea.innerHTML = renderTodayPage();
       break;
+    case 'settings':
+      contentArea.innerHTML = renderSettingsPage();
+      break;
     case 'email-generator':
       // Oculto: los informes no traen correos. El código se conserva por si algún día se cargan.
       AppState.currentPage = 'today';
@@ -191,6 +196,95 @@ function applySidebarState() {
   const layout = (document.querySelector && document.querySelector('.app-layout')) || null;
   if (sidebar && sidebar.classList) sidebar.classList.toggle('collapsed', AppState.sidebarCollapsed);
   if (layout && layout.classList) layout.classList.toggle('sidebar-collapsed', AppState.sidebarCollapsed);
+}
+
+function applyExplanationsState() {
+  const root = document.documentElement;
+  if (root && root.classList) {
+    root.classList.toggle('hide-stat-explanations', !AppState.showStatExplanations);
+  }
+}
+
+function toggleStatExplanations(forceVal = null) {
+  AppState.showStatExplanations = forceVal !== null ? Boolean(forceVal) : !AppState.showStatExplanations;
+  try { localStorage.setItem('4life_show_explanations', AppState.showStatExplanations ? '1' : '0'); } catch (e) { /* nada */ }
+  applyExplanationsState();
+  if (AppState.currentPage === 'settings') {
+    const area = document.getElementById('contentArea');
+    if (area) area.innerHTML = renderSettingsPage();
+  }
+  if (typeof showToast === 'function') {
+    const es = AppState.currentLang === 'es';
+    showToast(
+      AppState.showStatExplanations
+        ? (es ? 'Explicaciones de estadísticas activadas' : 'Statistical explanations enabled')
+        : (es ? 'Explicaciones de estadísticas ocultadas' : 'Statistical explanations hidden'),
+      'success'
+    );
+  }
+}
+
+function renderSettingsPage() {
+  const es = AppState.currentLang === 'es';
+  const on = Boolean(AppState.showStatExplanations);
+  return `
+    <div class="page-header">
+      <div>
+        <h1 class="page-title-icon">${uiIcon('settings', 24)} ${es ? 'Configuración' : 'Settings'}</h1>
+        <p>${es ? 'Personaliza la visibilidad de textos explicativos, apariencia e interfaz.' : 'Customize explanation visibility, appearance and interface preferences.'}</p>
+      </div>
+    </div>
+
+    <div class="grid-2" style="max-width:980px;">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <div class="card-title" style="display:flex; align-items:center; gap:8px;">${uiIcon('info', 18)} ${es ? 'Textos explicativos de estadísticas' : 'Statistic source explanations'}</div>
+            <div class="card-subtitle">${es ? 'Controla si quieres ver los recuadros que explican de dónde sale cada gráfica y métrica en toda la app.' : 'Control whether boxes explaining where each metric comes from are visible across the app.'}</div>
+          </div>
+        </div>
+        <label class="settings-toggle-row">
+          <div>
+            <div style="font-weight:700; font-size:0.92rem; color:var(--text-primary);">${es ? 'Mostrar explicaciones "De dónde salen estos datos"' : 'Show "Where this data comes from" explanations'}</div>
+            <div style="font-size:0.78rem; color:var(--text-muted); margin-top:2px;">
+              ${on
+                ? (es ? 'Activado: se muestran las notas metodológicas debajo de KPIs, gráficas y modelo.' : 'On: methodological notes are shown under KPIs, charts and model.')
+                : (es ? 'Desactivado: interfaz ultra limpia, enfocada solo en cifras y gráficas.' : 'Off: ultra-clean UI focused strictly on numbers and charts.')}
+            </div>
+          </div>
+          <span class="ios-switch">
+            <input type="checkbox" ${on ? 'checked' : ''} onchange="toggleStatExplanations(this.checked)">
+            <span class="ios-slider"></span>
+          </span>
+        </label>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <div class="card-title" style="display:flex; align-items:center; gap:8px;">${uiIcon('sun', 18)} ${es ? 'Apariencia e idioma' : 'Appearance & Language'}</div>
+            <div class="card-subtitle">${es ? 'Ajustes visuales estilo macOS Liquid Glass.' : 'macOS Liquid Glass visual preferences.'}</div>
+          </div>
+        </div>
+        <div style="display:flex; flex-direction:column; gap:12px;">
+          <div class="settings-toggle-row" style="cursor:pointer;" onclick="toggleTheme(); navigateTo('settings')">
+            <div>
+              <div style="font-weight:700; font-size:0.9rem;">${es ? 'Tema actual' : 'Current theme'}: ${AppState.currentTheme === 'light' ? t('lightMode') : t('darkMode')}</div>
+              <div style="font-size:0.76rem; color:var(--text-muted);">${es ? 'Alternar entre modo claro y oscuro' : 'Switch between light and dark mode'}</div>
+            </div>
+            <span class="btn btn-secondary btn-sm">${uiIcon(AppState.currentTheme === 'light' ? 'moon' : 'sun', 15)} ${es ? 'Cambiar' : 'Switch'}</span>
+          </div>
+          <div class="settings-toggle-row" style="cursor:pointer;" onclick="toggleLanguage()">
+            <div>
+              <div style="font-weight:700; font-size:0.9rem;">${es ? 'Idioma' : 'Language'}: ${AppState.currentLang === 'es' ? 'Español' : 'English'}</div>
+              <div style="font-size:0.76rem; color:var(--text-muted);">${es ? 'Cambiar idioma de textos y etiquetas' : 'Switch UI language'}</div>
+            </div>
+            <span class="btn btn-secondary btn-sm">${uiIcon('globe', 15)} ${AppState.currentLang === 'es' ? 'EN' : 'ES'}</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
 }
 
 function toggleSidebarCollapse() {
@@ -210,18 +304,14 @@ function renderSidebar() {
     if (store.affiliates[i].predictionScore >= 80) readyCount++;
   }
   const es = AppState.currentLang === 'es';
-  const collapsed = Boolean(AppState.sidebarCollapsed);
 
   sidebar.innerHTML = `
     <div class="sidebar-brand">
-      <div class="brand-icon" onclick="${collapsed ? 'toggleSidebarCollapse()' : "navigateTo('dashboard')"}" title="${collapsed ? (es ? 'Expandir menú' : 'Expand menu') : '4Life Predict'}">4L</div>
+      <div class="brand-icon" onclick="navigateTo('dashboard')" title="4Life Predict">4L</div>
       <div class="brand-info">
         <div class="brand-text">4Life Predict</div>
         <div class="brand-sub">Intelligence Hub</div>
       </div>
-      <button class="sidebar-collapse-btn" onclick="toggleSidebarCollapse()" title="${collapsed ? (es ? 'Expandir barra lateral' : 'Expand sidebar') : (es ? 'Colapsar barra lateral' : 'Collapse sidebar')}" aria-label="Toggle Sidebar">
-        ${uiIcon(collapsed ? 'chevronRight' : 'chevronLeft', 14)}
-      </button>
     </div>
 
     <div class="sidebar-section">
@@ -281,6 +371,12 @@ function renderSidebar() {
           <a data-page="import" title="${t('importData')}" onclick="navigateTo('import')" class="${AppState.currentPage === 'import' ? 'active' : ''}">
             <span class="nav-icon">${uiIcon('import', 18)}</span>
             <span class="nav-label">${t('importData')}</span>
+          </a>
+        </li>
+        <li>
+          <a data-page="settings" title="${es ? 'Configuración' : 'Settings'}" onclick="navigateTo('settings')" class="${AppState.currentPage === 'settings' ? 'active' : ''}">
+            <span class="nav-icon">${uiIcon('settings', 18)}</span>
+            <span class="nav-label">${es ? 'Configuración' : 'Settings'}</span>
           </a>
         </li>
       </ul>
@@ -433,9 +529,11 @@ function renderAffiliatesPage() {
     if (fRank !== 'all' && a.rankId !== fRank) continue;
     if (fStatus !== 'all' && a.status !== fStatus) continue;
     if (q) {
-      const hit = a.name.toLowerCase().includes(q)
-        || a.id.toLowerCase().includes(q)
-        || (a.leaderName && a.leaderName.toLowerCase().includes(q));
+      const hit = a._q
+        ? a._q.includes(q)
+        : (a.name.toLowerCase().includes(q)
+          || a.id.toLowerCase().includes(q)
+          || (a.leaderName && a.leaderName.toLowerCase().includes(q)));
       if (!hit) continue;
     }
     filtered.push(a);
@@ -1191,7 +1289,7 @@ function renderOrganizationPage(focusId = null) {
       <div style="display:flex; align-items:center; gap:6px;">
         <input type="search" placeholder="${AppState.currentLang === 'es' ? '🔍 Buscar cualquier ID o Nombre...' : '🔍 Search any ID or Name...'}" 
           style="padding:6px 12px; border-radius:var(--radius-md); border:1px solid var(--border); font-size:0.85rem; min-width:220px;"
-          onkeydown="if(event.key==='Enter') { const f = store.affiliates.find(a => a.id === this.value.trim() || a.name.toLowerCase().includes(this.value.trim().toLowerCase())); if(f) setOrgFocus(f.id); else showToast(AppState.currentLang==='es'?'Afiliado no encontrado':'Not found', 'error'); }">
+          onkeydown="if(event.key==='Enter') { const qt = this.value.trim().toLowerCase(); const f = store.affiliates.find(a => a.id === this.value.trim() || (a._q ? a._q.includes(qt) : a.name.toLowerCase().includes(qt))); if(f) setOrgFocus(f.id); else showToast(AppState.currentLang==='es'?'Afiliado no encontrado':'Not found', 'error'); }">
       </div>
 
       <div class="org-filter-group">
@@ -1533,7 +1631,7 @@ function renderConsistency(es) {
   const c = store.forecastModel && store.forecastModel.consistency;
   if (!c || !c.evaluated) return '';
   return `<h4 style="margin:18px 0 6px; font-size:0.9rem;">${es ? 'Validación de requisitos contra el rango real' : 'Requirement check vs real rank'}</h4>
-    <p style="font-size:0.8rem; color:var(--text-muted); margin:0;">${es
+    <p class="stat-explain" style="font-size:0.8rem; color:var(--text-muted); margin:0;">${es
       ? `Con los requisitos oficiales, el sistema reproduce el rango en tiempo real del Target Report en <strong>${c.matches} de ${c.evaluated}</strong> afiliados (${c.matchRate}%). ${c.paperAhead} cumplen en papel sin que el reporte los suba: casi siempre falta una pierna realmente independiente en la línea frontal o hay volumen comprimido. Esos casos se marcan con ⚠️ y no cuentan como "listos".`
       : `Official requirements reproduce the real-time rank for ${c.matches} of ${c.evaluated} affiliates (${c.matchRate}%).`}</p>`;
 }
@@ -1571,7 +1669,7 @@ function renderForecastModelCard(es) {
   return `
     <details class="card" style="margin-top:20px;">
       <summary style="cursor:pointer; font-weight:700; font-size:0.95rem;">📐 ${es ? 'Precisión del modelo (backtest) y complejidad real por rango' : 'Model accuracy (backtest) & real rank complexity'}</summary>
-      <p style="font-size:0.8rem; color:var(--text-muted); margin:10px 0;">
+      <p class="stat-explain" style="font-size:0.8rem; color:var(--text-muted); margin:10px 0;">
         ${es ? 'La probabilidad se entrena con tu historial de 12 meses (Distributor Performance) y se valida en los meses más recientes que el modelo no vio. AUC 0.5 = azar; 1.0 = perfecto. "Top 10%" = porcentaje de los avances reales que quedaron dentro del 10% con mayor probabilidad.' : 'Probability is trained on your 12-month history and validated on later months.'}
       </p>
       <div class="table-scroll"><table class="data-table">
@@ -1579,7 +1677,7 @@ function renderForecastModelCard(es) {
         <tbody>${rows}</tbody>
       </table></div>
       <h4 style="margin:18px 0 6px; font-size:0.9rem;">${es ? 'Complejidad real por rango (datos de Colombia)' : 'Real complexity by rank (Colombia data)'}</h4>
-      <p style="font-size:0.78rem; color:var(--text-muted); margin:0 0 8px;">${es ? 'Avance mensual real = % de afiliados que alcanzaron ese rango como nuevo máximo cada mes. "% cumplen" = proporción de afiliados activos (VP ≥ 100) que ya tiene el LP3 / OV exigido: mientras menos lo cumplen, más difícil es el requisito.' : ''}</p>
+      <p class="stat-explain" style="font-size:0.78rem; color:var(--text-muted); margin:0 0 8px;">${es ? 'Avance mensual real = % de afiliados que alcanzaron ese rango como nuevo máximo cada mes. "% cumplen" = proporción de afiliados activos (VP ≥ 100) que ya tiene el LP3 / OV exigido: mientras menos lo cumplen, más difícil es el requisito.' : ''}</p>
       <div class="table-scroll"><table class="data-table">
         <thead><tr><th>${es ? 'Rango objetivo' : 'Target rank'}</th><th>${es ? 'Avance mensual real' : 'Monthly advance'}</th><th>${es ? 'Meses típicos' : 'Typical months'}</th><th>% ${es ? 'cumplen LP3' : 'meet LP3'}</th><th>% ${es ? 'cumplen OV' : 'meet OV'}</th><th>${es ? 'Complejidad' : 'Complexity'}</th></tr></thead>
         <tbody>${rankRows}</tbody>
@@ -1679,7 +1777,7 @@ function renderPredictionsPage() {
     </div>
 
     <!-- Banner Informativo de Regla HighRank -->
-    <div class="ai-insight slide-enter" style="margin-bottom:20px;">
+    <div class="ai-insight slide-enter stat-explain" style="margin-bottom:20px;">
       <div class="ai-icon">${uiIcon('target', 22)}</div>
       <div class="ai-text">
         <div class="ai-title">${es ? 'Regla Oficial de Calificación y Avance 4Life' : 'Official 4Life Advancement Rule'}</div>
@@ -2153,34 +2251,34 @@ function renderImportPage() {
       </div>
     </div>
 
-    <!-- HERO: Ingesta Ultra-Rápida con Python -->
-    <div class="card" style="border: 1.5px solid rgba(108, 71, 255, 0.35); background: linear-gradient(135deg, rgba(108, 71, 255, 0.08), rgba(6, 214, 184, 0.05)); margin-bottom: 24px; position:relative; overflow:hidden;">
-      <div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:16px;">
-        <div style="flex:1; min-width:280px;">
+    <!-- GRID HERO: Ingesta Ultra-Rápida con Python + Zona de Carga lado a lado -->
+    <div class="import-hero-grid">
+      <div class="card" style="border: 1.5px solid rgba(108, 71, 255, 0.35); background: linear-gradient(135deg, rgba(108, 71, 255, 0.08), rgba(6, 214, 184, 0.05)); margin-bottom:0; position:relative; overflow:hidden; display:flex; flex-direction:column; justify-content:space-between;">
+        <div>
           <div style="display:flex; align-items:center; gap:10px; margin-bottom:8px;">
             <span class="kpi-glass-icon" style="width:40px; height:40px; border-radius:12px; background:var(--primary-bg); color:var(--primary);">${uiIcon('bolt', 20)}</span>
             <div>
-              <div style="display:flex; align-items:center; gap:8px;">
-                <h3 style="margin:0; font-size:1.18rem; font-weight:800; color:var(--text-primary);">
+              <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                <h3 style="margin:0; font-size:1.14rem; font-weight:800; color:var(--text-primary);">
                   ${es ? 'Ingesta Ultra-Rápida con Python' : 'Ultra-Fast Python Backend'}
                 </h3>
                 <span style="font-size:0.72rem; font-weight:800; background:var(--primary); color:#fff; padding:2px 8px; border-radius:999px;">
-                  ~7 SEGUNDOS
+                  ${es ? 'TARGET-ONLY ~3s · FULL ~7s' : 'TARGET-ONLY ~3s · FULL ~7s'}
                 </span>
               </div>
               <div style="font-size:0.75rem; color:var(--text-muted); margin-top:2px;">
-                ${es ? 'Procesamiento en segundo plano optimizado' : 'Optimized background processing'}
+                ${es ? 'Caché inteligente de Distributor Performance y progreso en vivo' : 'Smart DP cache & live processing progress'}
               </div>
             </div>
           </div>
 
-          <p style="font-size:0.85rem; color:var(--text-secondary); margin:0 0 14px; line-height:1.45;">
+          <p style="font-size:0.83rem; color:var(--text-secondary); margin:0 0 12px; line-height:1.45;">
             ${es
-              ? 'Detecta automáticamente los archivos <strong>Target Report</strong> y <strong>Distributor Performance</strong> (57 mil+ filas), salta las filas de metadatos y genera la base de datos compacta v7 sin congelar tu navegador.'
-              : 'Automatically detects <strong>Target Report</strong> and <strong>Distributor Performance</strong> (57k+ rows), skips metadata rows, and generates compact v7 dataset without browser freezing.'}
+              ? 'Detecta <strong>Target Report</strong> y <strong>Distributor Performance</strong> (57 mil+ filas). Si ya procesaste el DP este mes, sube solo el <strong>Target Report</strong> para sincronizar en segundos.'
+              : 'Detects <strong>Target Report</strong> & <strong>Distributor Performance</strong> (57k+ rows). When DP is cached, drop just the <strong>Target Report</strong> for fast sync.'}
           </p>
 
-          <div id="serverDetectedBox" style="padding:10px 14px; background:var(--glass-bg-strong); border:1px solid var(--border); border-radius:var(--radius-md); font-size:0.82rem; margin-bottom:14px;">
+          <div id="serverDetectedBox" style="padding:10px 14px; background:var(--glass-bg-strong); border:1px solid var(--border); border-radius:var(--radius-md); font-size:0.82rem; margin-bottom:12px;">
             <div id="serverDetectedLabel" style="color:var(--text-muted); font-size:0.75rem; font-weight:600; margin-bottom:4px; display:flex; align-items:center; gap:6px;">
               ${uiIcon('folder', 14)} ${es ? 'ARCHIVOS DETECTADOS EN EL SERVIDOR:' : 'FILES DETECTED ON SERVER:'}
             </div>
@@ -2194,31 +2292,33 @@ function renderImportPage() {
           </div>
         </div>
 
-        <div style="display:flex; flex-direction:column; gap:10px; align-items:flex-end;">
-          <button id="btnProcessServer" class="btn btn-primary" onclick="triggerServerProcess()" style="padding:12px 24px; font-weight:800; font-size:0.95rem;">
-            ${uiIcon('bolt', 16)} ${es ? 'Procesar Archivos del Mes' : 'Process Monthly Files'}
-          </button>
-          <button class="btn btn-secondary btn-sm" onclick="loadServerDatasetDirectly()">
-            ${uiIcon('refresh', 14)} ${es ? 'Cargar Dataset Existente' : 'Load Existing Dataset'}
-          </button>
+        <div>
+          <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
+            <button id="btnProcessServer" class="btn btn-primary" onclick="triggerServerProcess()" style="padding:11px 20px; font-weight:800; font-size:0.9rem;">
+              ${uiIcon('bolt', 16)} ${es ? 'Procesar Archivos del Mes' : 'Process Monthly Files'}
+            </button>
+            <button class="btn btn-secondary btn-sm" onclick="loadServerDatasetDirectly()">
+              ${uiIcon('refresh', 14)} ${es ? 'Cargar Dataset Existente' : 'Load Existing Dataset'}
+            </button>
+          </div>
+          <!-- Barra de progreso o resultado visible junto a la zona de carga -->
+          <div id="serverProcessStatus" style="display:none; margin-top:12px; padding:12px 14px; border-radius:var(--radius-md); font-size:0.85rem;"></div>
         </div>
       </div>
 
-      <!-- Barra de progreso o resultado -->
-      <div id="serverProcessStatus" style="display:none; margin-top:14px; padding:14px; border-radius:var(--radius-md); font-size:0.85rem;"></div>
+      <!-- Subir/arrastrar los reportes al lado derecho para ver el progreso al instante -->
+      <div id="iaDrop" class="upload-zone import-drop-side" onclick="iaPickFiles()"
+           ondragover="event.preventDefault();this.classList.add('dragover')"
+           ondragleave="this.classList.remove('dragover')"
+           ondrop="event.preventDefault();this.classList.remove('dragover');iaUploadFiles(event.dataTransfer.files)">
+        <div class="upload-icon">${uiIcon('upload', 38)}</div>
+        <div class="upload-text">${es ? 'Suelta aquí el Target Report y/o Distributor Performance' : 'Drop Target Report and/or Distributor Performance here'}</div>
+        <div class="upload-hint">${es ? 'Los reconozco por su contenido, los convierto a .csv.gz en tu navegador y ves el progreso justo a la izquierda.' : 'Detected by content, compressed to .csv.gz in browser, with live progress beside it.'}</div>
+        <div class="upload-hint" style="margin-top:8px; color:var(--primary); font-weight:600;">.csv · .csv.gz · .xlsb · .xls · .xlsx</div>
+      </div>
     </div>
 
     <div id="iaCoverage">${typeof renderCoverageCard === 'function' ? renderCoverageCard() : ''}</div>
-
-    <!-- Subir/arrastrar los reportes: se reconocen solos y se procesan con progreso -->
-    <div id="iaDrop" class="upload-zone" style="margin-bottom:20px;" onclick="iaPickFiles()"
-         ondragover="event.preventDefault();this.classList.add('dragover')"
-         ondragleave="this.classList.remove('dragover')"
-         ondrop="event.preventDefault();this.classList.remove('dragover');iaUploadFiles(event.dataTransfer.files)">
-      <div class="upload-icon">${uiIcon('upload', 36)}</div>
-      <div class="upload-text">${es ? 'Suelta aquí el Target Report y el Distributor Performance' : 'Drop the Target Report and Distributor Performance here'}</div>
-      <div class="upload-hint">${es ? 'Los reconozco por su contenido, los guardo en tu equipo y los proceso solos. También puedes hacer clic para elegirlos.' : 'Detected by content, saved locally and processed automatically. Click to browse.'}</div>
-    </div>
 
     <!-- Banner explicativo de los dos reportes -->
     <div style="display:grid; grid-template-columns:1fr 1fr; gap:14px; margin-bottom:20px;">
@@ -2359,9 +2459,13 @@ async function pollServerStatus() {
     }
 
     if (dpBox) {
+      const dpCache = data.dpCache || {};
       if (files.distributorPerformance) {
         const fname = files.distributorPerformance.split(/[\\/]/).pop();
         dpBox.innerHTML = `📊 Distributor Performance: <span style="font-weight:700; color:var(--success);">✅ ${fname}</span>`;
+      } else if (dpCache.exists) {
+        const cname = dpCache.dpFile || 'Distributor Performance';
+        dpBox.innerHTML = `📊 Distributor Performance: <span style="font-weight:700; color:var(--success);">⚡ ${cname} (${es ? 'en caché · listo para Target-only' : 'cached · ready for Target-only'})</span>`;
       } else {
         const miss = remote
           ? (es ? 'Pendiente de subir (arrástralo en el recuadro de abajo)' : 'Pending upload below')
@@ -2385,16 +2489,19 @@ async function pollServerStatus() {
     }
 
     if (btn) {
-      const ready = Boolean(files.targetReport && files.distributorPerformance);
+      const dpReady = Boolean(files.distributorPerformance || (data.dpCache && data.dpCache.exists));
+      const ready = Boolean(files.targetReport && dpReady);
       btn.disabled = !ready;
       if (!ready) {
         btn.style.opacity = '0.6';
         btn.title = remote
-          ? (es ? 'Sube primero los dos archivos abajo' : 'Upload both files below first')
-          : (es ? 'Coloca los dos archivos en Descargas o Escritorio' : 'Place both files in Downloads or Desktop');
+          ? (es ? 'Sube primero los archivos necesarios' : 'Upload required files first')
+          : (es ? 'Coloca los archivos en Descargas o Escritorio' : 'Place files in Downloads or Desktop');
       } else {
         btn.style.opacity = '1';
-        btn.title = '';
+        btn.title = (!files.distributorPerformance && data.dpCache && data.dpCache.exists)
+          ? (es ? 'Sincronización rápida Target-only usando el Distributor Performance en caché' : 'Fast Target-only sync using cached Distributor Performance')
+          : '';
       }
     }
   } catch (e) {
@@ -2972,6 +3079,7 @@ function loadDemo() {
 function clearAllData() {
   if (confirm(AppState.currentLang === 'es' ? '¿Estás seguro de limpiar todos los datos?' : 'Are you sure you want to clear all data?')) {
     localStorage.removeItem('4life_data');
+    if (typeof store.clearServerCache === 'function') store.clearServerCache();
     store.affiliates = [];
     store.leaders = [];
     store.monthlyData = {};

@@ -13,6 +13,7 @@ import os
 import sys
 import csv
 import gzip
+import hashlib
 import io
 import json
 import time
@@ -1444,6 +1445,106 @@ def attach_forecast(aff, eval_res, hist_chrono, structural_known, cfg, curve):
         eval_res['isClose'] = p3 >= 50 and not eval_res['isReady']
 
 
+def _dp_cache_file():
+    return countries.dp_cache_file(countries.current())
+
+
+def _dp_cache_meta_file():
+    return _dp_cache_file() + '.meta.json'
+
+
+def _dp_signature(dist_perf_path):
+    """Huella estable del Distributor Performance (nombre + tamaño + sha256 cabecera)."""
+    st = os.stat(dist_perf_path)
+    with open(dist_perf_path, 'rb') as f:
+        head = f.read(65536)
+    h = hashlib.sha256(head).hexdigest()[:16]
+    name = os.path.basename(dist_perf_path)
+    return {'name': name, 'size': st.st_size, 'headSha': h, 'key': f'{name}:{st.st_size}:{h}'}
+
+
+def get_dp_cache_info(country=None):
+    """Devuelve metadatos ligeros del caché DP disponible sin descomprimir varios MB."""
+    cc = country or countries.current()
+    gz_path = countries.dp_cache_file(cc)
+    meta_path = gz_path + '.meta.json'
+    try:
+        if os.path.exists(meta_path) and os.path.exists(gz_path):
+            with open(meta_path, 'r', encoding='utf-8') as f:
+                m = json.load(f)
+            if isinstance(m, dict) and m.get('dpKey'):
+                return {**m, 'exists': True}
+    except (OSError, ValueError):
+        pass
+    if os.path.exists(gz_path):
+        try:
+            with gzip.open(gz_path, 'rb') as gz:
+                d = json.loads(gz.read().decode('utf-8'))
+            m = {
+                'exists': True,
+                'dpKey': (d.get('signature') or {}).get('key'),
+                'dpFile': (d.get('signature') or {}).get('name'),
+                'months': len(d.get('monthsList') or []),
+                'lastClosedMonth': (d.get('monthsList') or [None])[0],
+                'affiliates': len(d.get('dpHistory') or {}),
+                'generatedAt': d.get('generatedAt'),
+            }
+            with open(meta_path, 'w', encoding='utf-8') as f:
+                json.dump(m, f, ensure_ascii=False, separators=(',', ':'))
+            return m
+        except Exception:
+            pass
+    return {'exists': False}
+
+
+def _load_dp_cache():
+    path = _dp_cache_file()
+    if not os.path.exists(path):
+        return None
+    try:
+        with gzip.open(path, 'rb') as gz:
+            data = json.loads(gz.read().decode('utf-8'))
+        if isinstance(data, dict) and 'dpHistory' in data and 'monthsList' in data and 'network' in data:
+            return data
+    except Exception:
+        return None
+    return None
+
+
+def _save_dp_cache(sig, months_list, dp_history, base_network, dp_stats):
+    path = _dp_cache_file()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    generated_at = datetime.now().isoformat(timespec='seconds')
+    payload = {
+        'version': 1,
+        'generatedAt': generated_at,
+        'signature': sig,
+        'monthsList': months_list,
+        'dpHistory': dp_history,
+        'network': base_network,
+        'dpStats': dp_stats or {},
+    }
+    raw = json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    gz_bytes = gzip.compress(raw, compresslevel=1)
+    with open(path, 'wb') as f:
+        f.write(gz_bytes)
+    meta = {
+        'exists': True,
+        'dpKey': sig.get('key'),
+        'dpFile': sig.get('name'),
+        'months': len(months_list),
+        'lastClosedMonth': months_list[0] if months_list else None,
+        'affiliates': len(dp_history),
+        'generatedAt': generated_at,
+    }
+    try:
+        with open(_dp_cache_meta_file(), 'w', encoding='utf-8') as f:
+            json.dump(meta, f, ensure_ascii=False, separators=(',', ':'))
+    except OSError:
+        pass
+    return meta, gz_bytes
+
+
 MODEL_CACHE_PATH = os.path.join(BASE_DIR, 'config', 'trained_models.json')
 
 
@@ -1464,7 +1565,7 @@ def _load_trained_models(country_code):
     return data if isinstance(data, dict) and 'calib_curve' in data else None
 
 
-def _save_trained_models(country_code, calib_curve, rank_stats, churn_res, bt, dp_count=0):
+def _save_trained_models(country_code, calib_curve, rank_stats, churn_res, bt, dp_count=0, dp_key=None):
     """Guarda o actualiza los pesos entrenados por país en config/trained_models.json (solo datos reales)."""
     if dp_count < 500 or not (calib_curve or (churn_res and churn_res.get('model'))):
         return
@@ -1476,6 +1577,7 @@ def _save_trained_models(country_code, calib_curve, rank_stats, churn_res, bt, d
         by_country = existing.get('countries') if isinstance(existing.get('countries'), dict) else {}
         by_country[country_code] = {
             'trainedAt': datetime.now().isoformat(timespec='seconds'),
+            'dpKey': dp_key,
             'calib_curve': calib_curve,
             'rank_stats': rank_stats,
             'churn_res': churn_res,
@@ -1488,11 +1590,12 @@ def _save_trained_models(country_code, calib_curve, rank_stats, churn_res, bt, d
         pass
 
 
-def run_integration(target_path, dist_perf_path, progress=None):
+def run_integration(target_path, dist_perf_path=None, progress=None):
     """
     Combina Target Report + Distributor Performance aplicando las reglas oficiales de calificación:
     - Filtra los afiliados para mantener la base ágil y con foco en quienes realmente están cumpliendo.
     - Aplica la regla HighRank: el avance solo aplica si la meta es SUPERIOR al rango más alto alcanzado.
+    - Reutiliza caché de Distributor Performance cuando el archivo no cambia o en sincronizaciones Target-only.
     """
     t0 = time.time()
     print(f"🚀 Iniciando integración 4Life Intelligence...")
@@ -1504,18 +1607,50 @@ def run_integration(target_path, dist_perf_path, progress=None):
     month_key, target_affiliates = process_target_report(target_path)
     print(f"     ✅ {len(target_affiliates)} afiliados en Target Report para {month_key}")
 
-    # 2. Distributor Performance
-    _p("Leyendo Distributor Performance (56 mil filas)", 14)
-    print(f"  📥 Leyendo Distributor Performance: {os.path.basename(dist_perf_path)}...")
-    months_list, dp_history = process_distributor_performance(dist_perf_path)
-    print(f"     ✅ {len(dp_history)} afiliados con {len(months_list)} meses de historial")
+    # 2. Distributor Performance (o caché precalculado para sincronización rápida Target-only)
+    reused_dp = False
+    dp_meta = {}
+    base_network = None
+    dp_sig = _dp_signature(dist_perf_path) if dist_perf_path else None
+    cached_dp = _load_dp_cache()
+    if dist_perf_path is None:
+        if not cached_dp:
+            raise ValueError('No hay Distributor Performance cargado ni en caché para este país.')
+        reused_dp = True
+    elif cached_dp and dp_sig and (cached_dp.get('signature') or {}).get('key') == dp_sig['key']:
+        reused_dp = True
 
-    # 2b. Calibración del modelo (usa caché congelada en Vercel para responder en <3s)
-    _p("Calibrando probabilidades con el historial", 30)
+    if reused_dp:
+        _p("Reutilizando caché de Distributor Performance", 22)
+        dp_sig = cached_dp.get('signature') or {}
+        months_list = cached_dp['monthsList']
+        dp_history = cached_dp['dpHistory']
+        base_network = dict(cached_dp['network'])
+        PARSE_STATS['dp'] = dict(cached_dp.get('dpStats') or {})
+        dp_meta = {'dpFile': dp_sig.get('name'), 'dpKey': dp_sig.get('key'), 'months': len(months_list)}
+        print(f"  ⚡ Caché DP reutilizado ({dp_meta.get('dpFile')}): {len(dp_history)} afiliados, {len(months_list)} meses")
+    else:
+        _p("Leyendo Distributor Performance (56 mil filas)", 14)
+        print(f"  📥 Leyendo Distributor Performance: {os.path.basename(dist_perf_path)}...")
+        months_list, dp_history = process_distributor_performance(dist_perf_path)
+        print(f"     ✅ {len(dp_history)} afiliados con {len(months_list)} meses de historial")
+        _p("Calculando analítica histórica de red", 26)
+        base_network = compute_network_analytics(dp_history, months_list)
+        dp_meta, _ = _save_dp_cache(dp_sig, months_list, dp_history, base_network, PARSE_STATS.get('dp'))
+
+    # 2b. Calibración del modelo (usa caché congelada en Vercel o si el DP no cambió)
+    _p("Calibrando probabilidades con el historial", 32)
     fc_cfg = predictor.load_config()
     country_code = countries.current()
-    use_cached = (os.environ.get('VERCEL') == '1' or os.environ.get('FOURLIFE_USE_CACHED_MODELS') == '1')
-    cached_models = _load_trained_models(country_code) if use_cached else None
+    force_cached = (os.environ.get('VERCEL') == '1' or os.environ.get('FOURLIFE_USE_CACHED_MODELS') == '1')
+    candidate_models = _load_trained_models(country_code)
+    use_model_cache = bool(
+        candidate_models and (
+            force_cached
+            or (reused_dp and candidate_models.get('dpKey') == dp_sig.get('key'))
+        )
+    )
+    cached_models = candidate_models if use_model_cache else None
 
     if cached_models:
         print(f"  ⚡ Cargando modelos pre-entrenados ({country_code}) desde trained_models.json...")
@@ -1593,7 +1728,7 @@ def run_integration(target_path, dist_perf_path, progress=None):
         final_affiliates.append(aff)
 
     consistency = rank_consistency(target_affiliates)
-    network = compute_network_analytics(dp_history, months_list)
+    network = dict(base_network)
     network['current'] = compute_current_month(target_affiliates, dp_history, months_list, month_key)
     _cmp = [a for a in target_affiliates if a.get('volumeMirrorsClosed') is not None and a.get('history')
             and any((m.get('vp') or 0) > 0 or (m.get('lp3') or 0) > 0 or (m.get('ov') or 0) > 0 for m in a['history'][:1])]
@@ -1718,7 +1853,7 @@ def run_integration(target_path, dist_perf_path, progress=None):
     else:
         print("  🛡️ Entrenando modelo de riesgo de caída...")
         churn_res = churn.run_churn_backtest(dp_history, RANK_BY_ID)
-        _save_trained_models(country_code, calib_curve, rank_stats, churn_res, bt, len(dp_history))
+        _save_trained_models(country_code, calib_curve, rank_stats, churn_res, bt, len(dp_history), dp_key=(dp_sig or {}).get('key'))
     churn_model = churn_res.get('model')
     cm = churn_res.get('metrics') or {}
     print(f"     ✅ Riesgo de caída: AUC validación {cm.get('auc')} | Brier {cm.get('brier')} (ingenuo {cm.get('brierNaive')})")
@@ -1800,7 +1935,7 @@ def run_integration(target_path, dist_perf_path, progress=None):
             'target': dict(PARSE_STATS.get('target') or {}, month=month_key,
                            preferredCustomers=sum(1 for a in target_affiliates if a.get('rankId') == 'preferred_customer')),
             'performance': dict(PARSE_STATS.get('dp') or {}, lastClosedMonth=months_list[0] if months_list else None,
-                                months=len(months_list)),
+                                months=len(months_list), cached=reused_dp),
             'inApp': {
                 'total': len(final_affiliates),
                 'fromTarget': sum(1 for a in final_affiliates if a.get('inTargetReport')),
@@ -1830,6 +1965,12 @@ def run_integration(target_path, dist_perf_path, progress=None):
         'affiliates': final_affiliates
     }
 
+    payload['dpCacheInfo'] = {
+        'dpFile': (dp_sig or {}).get('name'),
+        'dpKey': (dp_sig or {}).get('key'),
+        'cached': reused_dp,
+        'months': len(months_list),
+    }
     packed = pack_dataset(payload)
     out_file = _output_file()
     os.makedirs(os.path.dirname(out_file), exist_ok=True)

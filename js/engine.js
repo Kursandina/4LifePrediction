@@ -528,6 +528,82 @@ const RANKS = [
   }
 ];
 
+// ───────────── Caché instantáneo en IndexedDB (<100ms al recargar) ─────────────
+const _IDB_NAME = '4life_predict_cache';
+const _IDB_STORE = 'datasets';
+
+function _idbDatasetKey(countryCode) {
+  const cc = countryCode || ((typeof CT !== 'undefined' && CT.code) ? CT.code : 'CO');
+  return 'ds_' + cc;
+}
+
+function _idbOpen() {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  return new Promise(resolve => {
+    try {
+      const req = indexedDB.open(_IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(_IDB_STORE)) db.createObjectStore(_IDB_STORE);
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch (e) { resolve(null); }
+  });
+}
+
+async function _idbGet(key) {
+  const db = await _idbOpen();
+  if (!db) return null;
+  return new Promise(resolve => {
+    try {
+      const tx = db.transaction(_IDB_STORE, 'readonly');
+      const req = tx.objectStore(_IDB_STORE).get(key);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => resolve(null);
+    } catch (e) { resolve(null); }
+  });
+}
+
+function _idbPut(key, value) {
+  _idbOpen().then(db => {
+    if (!db) return;
+    try {
+      const tx = db.transaction(_IDB_STORE, 'readwrite');
+      tx.objectStore(_IDB_STORE).put(value, key);
+    } catch (e) { /* sin espacio o bloqueado: ignorar */ }
+  });
+}
+
+async function _idbDelete(key) {
+  const db = await _idbOpen();
+  if (!db) return false;
+  return new Promise(resolve => {
+    try {
+      const tx = db.transaction(_IDB_STORE, 'readwrite');
+      if (key) tx.objectStore(_IDB_STORE).delete(key);
+      else tx.objectStore(_IDB_STORE).clear();
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+    } catch (e) { resolve(false); }
+  });
+}
+
+// Worker de búsqueda en segundo plano (pre-indexa 57k+ afiliados sin bloquear el hilo principal)
+let _searchWorker = null;
+function _syncSearchWorker(list, version) {
+  if (typeof Worker === 'undefined' || typeof window === 'undefined') return;
+  try {
+    if (!_searchWorker) _searchWorker = new Worker('js/searchworker.js?v=1');
+    const rows = new Array(list.length);
+    for (let i = 0; i < list.length; i++) {
+      const a = list[i];
+      rows[i] = { i, q: a._q || '', r: a.rankId || '', s: a.status || '', l: a.leaderName || '' };
+    }
+    _searchWorker.postMessage({ type: 'index', version, rows });
+  } catch (e) { /* entorno sin Workers */ }
+}
+
 // ============= DATA STORE =============
 const ENGINE_SCHEMA_VERSION = 4;
 
@@ -676,16 +752,59 @@ class DataStore {
     this._catCounts = null;
 
     if (!skipPredictions) this.runPredictions();
+    this.buildSearchIndex();
     return true;
   }
 
-  async loadFromServerDataset() {
+  buildSearchIndex() {
+    const list = this.affiliates || [];
+    for (let i = 0; i < list.length; i++) {
+      const a = list[i];
+      a._q = ((a.name || '') + '\0' + (a.id || '') + '\0' + (a.leaderName || '') + '\0' + (a.department || '')).toLowerCase();
+    }
+    this._searchVersion = (this._searchVersion || 0) + 1;
+    _syncSearchWorker(list, this._searchVersion);
+  }
+
+  async clearServerCache(countryCode = null) {
+    await _idbDelete(countryCode ? _idbDatasetKey(countryCode) : null);
+  }
+
+  async loadFromServerDataset(forceRefresh = false) {
+    const cacheKey = _idbDatasetKey();
+    let serverMeta = null;
+    try {
+      const sr = await fetch('/api/status', { cache: 'no-store' });
+      if (sr.status === 401 || sr.status === 403) return false;
+      if (sr.ok) {
+        const st = await sr.json();
+        serverMeta = st && st.dataset;
+      }
+    } catch (e) { /* offline / sin status */ }
+
+    if (!forceRefresh && serverMeta && serverMeta.exists && serverMeta.generatedAt) {
+      const cached = await _idbGet(cacheKey);
+      if (cached && cached.generatedAt === serverMeta.generatedAt && Number(cached.version || 0) >= 6) {
+        this._loadedFromIdb = true;
+        return this.applyServerPayload(cached);
+      }
+    }
+
     try {
       const resp = await fetch('/data/dataset.json');
-      if (!resp.ok) return false;
+      if (resp.status === 401 || resp.status === 403) return false;
+      if (!resp.ok) {
+        const cached = !forceRefresh ? await _idbGet(cacheKey) : null;
+        if (cached) { this._loadedFromIdb = true; return this.applyServerPayload(cached); }
+        return false;
+      }
       const data = await resp.json();
+      this._loadedFromIdb = false;
+      _idbPut(cacheKey, data);
       return this.applyServerPayload(data);
     } catch (e) {
+      const cached = !forceRefresh ? await _idbGet(cacheKey) : null;
+      if (cached) { this._loadedFromIdb = true; return this.applyServerPayload(cached); }
       console.warn('loadFromServerDataset:', e);
       return false;
     }
@@ -2130,6 +2249,7 @@ class DataStore {
     const latestMonth = this.getLatestMonth();
     this.affiliates = this.monthlyData[latestMonth].map(r => ({ ...r }));
     this.runPredictions();
+    this.buildSearchIndex();
     this.save();
   }
 }

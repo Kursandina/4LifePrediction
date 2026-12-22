@@ -182,6 +182,31 @@ def dataset_gz(country=None):
     return gz
 
 
+# ───────────── Caché de Distributor Performance (sincronización Target-only) ─────────────
+def dp_cache_put(gz_bytes, meta, country=None):
+    """Guarda en MongoDB el caché comprimido del Distributor Performance por país."""
+    version = str(int(time.time() * 1000))
+    chunks = _blob_put(_k(country, f'dp_cache:{version}'), gz_bytes)
+    mid = _k(country, 'dp_cache')
+    old = db().meta.find_one({'_id': mid})
+    db().meta.replace_one({'_id': mid}, {**meta, 'version': version, 'chunks': chunks, 'gzBytes': len(gz_bytes)}, upsert=True)
+    if old and old.get('version'):
+        _blob_delete(_k(country, f'dp_cache:{old["version"]}'))
+    return version
+
+
+def dp_cache_meta(country=None):
+    d = db().meta.find_one({'_id': _k(country, 'dp_cache')})
+    return {k: v for k, v in d.items() if k != '_id'} if d else None
+
+
+def dp_cache_gz(country=None):
+    m = dp_cache_meta(country)
+    if not m:
+        return None
+    return _blob_get(_k(country, f'dp_cache:{m["version"]}'), m['chunks'])
+
+
 # ───────────── Snapshots mensuales ─────────────
 def snapshots_down(directory, country=None):
     """Copia los snapshots guardados del país a una carpeta local para que snapshots.py los lea."""

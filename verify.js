@@ -28,8 +28,11 @@ const document = {
     appendChild: () => {},
     querySelectorAll: () => []
   }),
+  querySelector: () => null,
   querySelectorAll: () => [],
-  body: { style: {} }
+  createElement: () => ({ className: '', innerHTML: '', textContent: '', style: {}, appendChild: () => {}, remove: () => {}, classList: { add: () => {}, remove: () => {}, toggle: () => {} } }),
+  documentElement: { classList: { _s: new Set(), add(c){this._s.add(c);}, remove(c){this._s.delete(c);}, toggle(c,f){ f ? this._s.add(c) : this._s.delete(c); }, contains(c){ return this._s.has(c); } }, setAttribute() {} },
+  body: { style: {}, appendChild: () => {} }
 };
 
 const globalContext = {
@@ -227,5 +230,38 @@ for (const m of ['active', 'vp', 'advances', 'retention']) {
   if (!svg.includes('<svg') || /NaN/.test(svg)) throw new Error(`FALLO: gráfica ${m}`);
 }
 console.log(`     ✅ Dashboard renderizado (${dashHtml.length} chars), 4 métricas de tendencia OK`);
+
+// 11. Configuración + toggle de textos explicativos
+const settingsHtml = vm.runInContext('renderSettingsPage()', globalContext);
+if (!settingsHtml.includes('Configuración') || !settingsHtml.includes('toggleStatExplanations')) throw new Error('FALLO: renderSettingsPage()');
+vm.runInContext('toggleStatExplanations(false)', globalContext);
+if (!document.documentElement.classList.contains('hide-stat-explanations')) throw new Error('FALLO: hide-stat-explanations no activado');
+if (vm.runInContext("dbSrc('kpis')", globalContext) !== '') throw new Error('FALLO: dbSrc debe ocultar el texto cuando showStatExplanations=false');
+vm.runInContext('toggleStatExplanations(true)', globalContext);
+if (document.documentElement.classList.contains('hide-stat-explanations')) throw new Error('FALLO: hide-stat-explanations no desactivado');
+if (!vm.runInContext("dbSrc('kpis')", globalContext).includes('db-src')) throw new Error('FALLO: dbSrc no volvió a mostrarse');
+console.log('     ✅ Configuración + toggle de explicaciones OK');
+
+// 12. Índice rápido _q, retención temprana (0 VP con racha) y grid lateral de Importar
+const indexedSample = store.affiliates.slice(0, 20).every(a => typeof a._q === 'string' && a._q.includes(String(a.id).toLowerCase()));
+if (!indexedSample) throw new Error('FALLO: falta índice de búsqueda _q precalculado en store.affiliates');
+
+// Retención temprana: inTargetReport && vp === 0 && streak >= 3
+const hasZeroVpTask = vm.runInContext(`(() => {
+  const sample = store.affiliates.find(a => a.inTargetReport && (a.vp || 0) === 0 && a.churn && a.churn.streak >= 3);
+  if (sample) return computeTodayTasks().some(t => t.type === 'early_retention' && t.aff.id === sample.id);
+  const mock = { id: 'T_ZERO_VP', name: 'Test Streak', rankId: 'builder', highestRank: 'builder', vp: 0, lp3: 500, ov: 500, inTargetReport: true, history: [{ month: '2026-11', vp: 120 }], churn: { risk: 55, avgVP3: 150, streak: 4, secured: false }, advancementEval: { eligible: false }, forecast: { eligible: false } };
+  store.affiliates.unshift(mock);
+  const ok = computeTodayTasks().some(t => t.type === 'early_retention' && t.aff.id === 'T_ZERO_VP');
+  store.affiliates.shift();
+  return ok;
+})()`, globalContext);
+if (!hasZeroVpTask) throw new Error('FALLO: no se detectó tarea early_retention para afiliado 0 VP con racha >= 3');
+
+const importHtml = vm.runInContext('renderImportPage()', globalContext);
+if (!importHtml.includes('import-hero-grid') || !importHtml.includes('iaDrop') || !importHtml.includes('serverProcessStatus')) {
+  throw new Error('FALLO: falta grid lateral de importación y progreso');
+}
+console.log('     ✅ Índice rápido _q + retención temprana 0 VP + Import grid OK');
 
 console.log('\n✨ ¡TODAS LAS PRUEBAS PASARON EXITOSAMENTE!');

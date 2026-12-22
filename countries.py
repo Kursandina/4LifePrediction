@@ -132,6 +132,11 @@ def dataset_file(code=None):
     return os.path.join(storage.data_dir(), f'dataset{_suffix(code)}.json')
 
 
+def dp_cache_file(code=None):
+    code = code or current()
+    return os.path.join(storage.data_dir(), f'dp_cache{_suffix(code)}.json.gz')
+
+
 def uploads_dir(code=None):
     code = code or current()
     return os.path.join(storage.data_dir(), 'uploads' + _suffix(code))

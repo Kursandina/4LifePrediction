@@ -311,9 +311,8 @@ h4 { font-size: 0.95rem; }
   min-width: var(--sidebar-collapsed-width);
 }
 .sidebar.collapsed .sidebar-brand {
-  flex-direction: column;
-  padding: 14px 10px 10px;
-  gap: 8px;
+  justify-content: center;
+  padding: 16px 10px 14px;
 }
 .sidebar.collapsed .brand-info,
 .sidebar.collapsed .sidebar-section-title,
@@ -2997,6 +2996,63 @@ details.card[open] > summary::before {
 @media (max-width: 1100px) { .grid-3 { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 640px) { .db-hrow { grid-template-columns: minmax(80px, 110px) 1fr auto; } .db-cols { gap: 6px; } }
 
+/* Settings page & iOS/macOS toggle */
+.settings-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 16px;
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-light);
+  cursor: pointer;
+}
+
+.ios-switch {
+  position: relative;
+  display: inline-block;
+  width: 48px;
+  height: 28px;
+  flex-shrink: 0;
+}
+.ios-switch input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+.ios-slider {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.35);
+  transition: background 0.22s ease;
+}
+.ios-slider::before {
+  content: '';
+  position: absolute;
+  height: 22px;
+  width: 22px;
+  left: 3px;
+  top: 3px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22);
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.ios-switch input:checked + .ios-slider {
+  background: var(--primary);
+}
+.ios-switch input:checked + .ios-slider::before {
+  transform: translateX(20px);
+}
+
+/* Global toggle para ocultar textos explicativos de estadísticas */
+html.hide-stat-explanations .db-src,
+html.hide-stat-explanations .stat-explain {
+  display: none !important;
+}
+
 /* Banners de procedencia del dashboard */
 .db-src { margin-top: 14px; padding: 10px 12px; border-radius: var(--radius-md); background: var(--bg-secondary, rgba(108,71,255,.05)); border: 1px dashed var(--border, rgba(108,71,255,.25)); font-size: 0.74rem; line-height: 1.5; color: var(--text-secondary); }
 .db-src-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-weight: 700; color: var(--text-primary); margin-bottom: 4px; }
@@ -3100,3 +3156,26 @@ details.card[open] > summary::before {
 .lad-probs small { font-size: 0.65rem; color: var(--text-muted); }
 .lad-meta { font-size: 0.72rem; color: var(--text-secondary); margin-top: 3px; }
 .lad-bn { color: var(--text-muted); }
+
+/* Import Page side-by-side grid (Python ingest + dropzone) */
+.import-hero-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  gap: 18px;
+  align-items: stretch;
+  margin-bottom: 20px;
+}
+.import-drop-side {
+  margin: 0 !important;
+  height: 100%;
+  min-height: 240px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  padding: 28px 22px;
+}
+@media (max-width: 960px) {
+  .import-hero-grid { grid-template-columns: minmax(0, 1fr); }
+  .import-drop-side { min-height: 170px; }
+}

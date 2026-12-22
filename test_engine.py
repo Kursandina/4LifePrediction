@@ -287,6 +287,10 @@ class PipelineTests(unittest.TestCase):
         self.assertTrue(acc['available'])
         self.assertEqual(acc['n'], 2)
         self.assertEqual(acc['advanced'], 1)  # solo Ana superó su pico previo (Builder Elite)
+        self.assertTrue(os.path.exists(os.path.join(snapshots.SNAP_DIR, 'accuracy_log.json')))
+        self.assertEqual(len(acc['historyLog']), 1)
+        self.assertEqual(acc['historyLog'][0]['evaluatedMonth'], '2026-12')
+        self.assertEqual(acc['historyLog'][0]['advanced'], 1)
 
     def test_accuracy_unavailable_with_single_snapshot(self):
         self.run_it()
@@ -1050,6 +1054,19 @@ class MultiCountryTests(unittest.TestCase):
         self.assertEqual([(x['code'], x['name']) for x in depts], [('VE-V', 'Zulia')])
         a = payload['affiliates'][0]
         self.assertFalse(a['builderBonus']['eligible'])                           # el bono en COP solo aplica a Colombia
+        self.assertFalse(payload['dpCacheInfo']['cached'])
+        self.assertTrue(os.path.exists(os.path.join(d, 'dp_cache_VE.json.gz')))
+        self.assertFalse(os.path.exists(os.path.join(d, 'dp_cache.json.gz')))
+        # Segunda corrida Target-only (dist_perf_path=None) reutiliza dp_cache_VE
+        with contextlib.redirect_stdout(io.StringIO()):
+            payload2 = processor.run_integration(target, None)
+        self.assertTrue(payload2['dpCacheInfo']['cached'])
+        self.assertTrue(payload2['coverage']['performance']['cached'])
+        self.assertEqual(len(payload2['affiliates']), len(payload['affiliates']))
+        # Si otro país no tiene caché DP, Target-only lanza ValueError claro
+        self.countries.set_current('CO')
+        with self.assertRaises(ValueError):
+            processor.run_integration(target, None)
 
     def test_users_country_access(self):
         import auth
