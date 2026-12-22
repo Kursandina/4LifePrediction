@@ -1314,7 +1314,19 @@ class DataStore {
       const txt = unmet.slice().sort((a, b) => (b.monthsNeeded ?? 99) - (a.monthsNeeded ?? 99)).slice(0, 2).map(fmt).join(' · ');
       aff.actionPlan = { es: txt, en: txt };
     }
-    aff.nextRankProgress = { overall: Math.round((aff.advancementEval && aff.advancementEval.progress) || 0), details: aff.nextRankProgress ? aff.nextRankProgress.details : [] };
+    // Las cargas anteriores no guardaban la evaluación de avance: se calcula aquí con los requisitos
+    // (mismo criterio que processor.py), para no mostrar 0% a quien ya va avanzado.
+    let ae = aff.advancementEval;
+    if ((!ae || ae.progress == null) && aff.inTargetReport && (aff.predictionFactors || []).length) {
+      const pct = this.progressPct(aff, aff.predictionFactors, RANKS.find(r => r.id === aff.targetRankId));
+      const allMet = aff.predictionFactors.every(f => f.met);
+      ae = aff.advancementEval = Object.assign({}, ae, {
+        progress: aff.hiddenGap ? Math.min(99, pct) : pct,
+        isReady: allMet && !aff.hiddenGap && ((fc.probability || {})['0'] || 0) >= 90,
+        metCount: aff.predictionFactors.filter(f => f.met).length, totalReqs: aff.predictionFactors.length
+      });
+    }
+    aff.nextRankProgress = { overall: Math.round((ae && ae.progress) || 0), details: aff.nextRankProgress ? aff.nextRankProgress.details : [] };
   }
 
   getBuilderBonusStatus(affiliate) {
@@ -1414,6 +1426,16 @@ class DataStore {
     let sum = 0;
     for (let i = idx; i < order.length; i++) sum += Number(legsByRank[order[i]] || 0);
     return sum;
+  }
+
+  // Avance 0-100 hacia un rango, con la misma fórmula de processor.py: promedio penalizado por el requisito más débil.
+  // Única para toda la interfaz. Los inscritos totales cuentan aunque no se listen por ser iguales a los frontales.
+  progressPct(aff, factors, rank) {
+    const ps = factors.map(f => Math.min(Math.max(f.progress || 0, 0), 1));
+    const tot = (rank && rank.requirements.enrolled) || 0;
+    if (tot > 0 && !factors.some(f => f.key === 'enrolled')) ps.push(Math.min((aff.enrolled || 0) / tot, 1));
+    if (!ps.length) return 0;
+    return ps.reduce((s, p) => s + p, 0) / ps.length * (0.5 + 0.5 * Math.min(...ps)) * 100;
   }
 
   _evalFactorsForRank(affiliate, targetRank, baseLevel, qualLevel) {

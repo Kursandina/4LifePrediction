@@ -9,14 +9,6 @@
     return { rank, baseLevel, qualLevel: qual.level };
   }
 
-  // Mismo criterio que el backend: promedio penalizado por el requisito más débil
-  function pctOf(factors) {
-    if (!factors.length) return 0;
-    const ps = factors.map(f => Math.min(Math.max(f.progress || 0, 0), 1));
-    const mean = ps.reduce((a, b) => a + b, 0) / ps.length;
-    return Math.round(mean * (0.5 + 0.5 * Math.min(...ps)) * 100);
-  }
-
   // Pasos del camino: [{rankId, rank, ahead, p:{1,3,6}, etaLabel, complexity, complexityLabel, bottleneck, factors, met, total, progress}]
   window.ladderSteps = function (aff, allowSingle) {
     if (!aff || !aff.inTargetReport) return [];
@@ -44,7 +36,7 @@
         p: s.probability || {}, etaLabel: s.etaLabel || '', complexity: s.complexity,
         complexityLabel: s.complexityLabel || '', bottleneck: s.bottleneck || null,
         factors, met: factors.filter(f => f.met).length, total: factors.length,
-        progress: pctOf(factors)
+        progress: Math.round(store.progressPct(aff, factors, rank))
       };
     }).filter(Boolean);
   };

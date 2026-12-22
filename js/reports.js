@@ -338,7 +338,7 @@ function rpOpenAffiliate(id) {
   const a = store.affiliates.find(x => String(x.id) === String(id)); if (!a) return;
   const es = rpEs();
   rpModal(`<h3 style="margin:0 0 4px;">📄 ${es ? 'Reporte del afiliado' : 'Affiliate report'}</h3>
-    <div style="color:var(--text-muted); font-size:0.85rem;">${rpEsc(rpClean(a.name))} · ${rpEsc(getRankName(a.rankId))}${a.inTargetReport ? ` · ${rpProgress(a)}%` : ''}</div>
+    <div style="color:var(--text-muted); font-size:0.85rem;">${rpEsc(rpClean(a.name))} · ${rpEsc(getRankName(a.rankId))}${a.inTargetReport ? `<br>${rpEs() ? 'Avance en requisitos' : 'Requirements progress'}: <b>${rpProgress(a)}%</b>${a.forecast && a.forecast.eligible ? ` · ${rpEs() ? 'Probabilidad a 3 meses' : '3-month probability'}: <b>${rpP(a.forecast.probability['3'])}</b>` : ''}` : ''}</div>
     ${rpShareButtons(`rpWhatsApp('${a.id}')`, `rpEmail('${a.id}')`, `rpPrintAffiliate('${a.id}')`, !!normalizePhoneCO(a.phone))}
     <div style="text-align:right; margin-top:12px;"><button class="btn btn-ghost btn-sm" onclick="rpCloseModal()">${es ? 'Cerrar' : 'Close'}</button></div>`);
 }
