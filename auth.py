@@ -315,6 +315,19 @@ def remove_user(email, by):
     _save_users(left)
 
 
+def forget_country(code):
+    """Quita un país borrado de los permisos, para que no reaparezcan si se vuelve a crear."""
+    users = _load_users_raw()
+    changed = False
+    for u in users:
+        for key in ('countries', 'editCountries'):
+            if code in (u.get(key) or []):
+                u[key] = [c for c in u[key] if c != code]
+                changed = True
+    if changed:
+        _save_users(users)
+
+
 # ───────────── Sesión ─────────────
 def make_session(email, name='', now=None):
     now = int(now or time.time())

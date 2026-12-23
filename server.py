@@ -34,6 +34,8 @@ import processor
 import mailer
 import auth
 import countries
+import country_summary
+import preview
 import posixpath
 from urllib.parse import unquote
 import threading
@@ -326,7 +328,8 @@ def _install_models(code, fm):
             return
         storage.models_put(code, {'trainedAt': fm['trainedAt'], 'dpKey': None, 'calib_curve': fm['models'],
                                   'rank_stats': fm.get('rankStats'), 'bt_metrics': fm.get('backtest'),
-                                  'churn_res': {'metrics': fm.get('churn'), 'model': fm['churnModel']}})
+                                  'churn_res': {'metrics': fm.get('churn'), 'model': fm['churnModel'],
+                                                'retention': fm.get('retention')}})
     except Exception as e:
         print(f'[modelos] no se pudieron guardar los del dataset importado: {e}')
 
@@ -520,6 +523,32 @@ def _decode_batch(gz):
     return data
 
 
+def _preview_clean(batches):
+    """La misma vista previa, con los datos limpios que envió el navegador. No guarda nada."""
+    data = [_decode_batch(b) for b in batches]
+    names = data[0].get('meta') or {}
+    name_of = lambda kind, default: os.path.basename(str((names.get(kind) or {}).get('name') or default))[:120]
+    targets = [d['target'] for d in data if d.get('target')]
+    dps = [d['dp'] for d in data if d.get('dp')]
+    try:
+        target = performance = None
+        if targets:
+            month, people = processor.target_from_clean(targets)
+            target = (month, people, name_of('target', 'Target Report'))
+        if dps:
+            months, hist = processor.dp_from_clean(dps)
+            performance = (months, hist, dict(processor.PARSE_STATS.get('dp') or {}), name_of('dp', 'Distributor Performance'), False)
+        elif get_dp_cache_info().get('exists'):
+            _sync_dp_cache_down()
+            cached = processor._load_dp_cache()
+            if cached:
+                performance = (cached['monthsList'], cached['dpHistory'], cached.get('dpStats') or {},
+                               (cached.get('signature') or {}).get('name') or 'Distributor Performance', True)
+        return {'success': True, 'kind': 'preview', 'preview': preview.build(_dataset_file(), target, performance)}
+    except (KeyError, IndexError, TypeError) as e:
+        raise ValueError(f'Los datos llegaron con un formato inesperado ({type(e).__name__}). Recarga la página y reintenta.')
+
+
 def _import_clean(batches, force=False, retrain=False, updated_by=None):
     """Une los lotes y calcula. Solo Distributor Performance: queda guardado a la espera del Target Report."""
     import hashlib
@@ -593,7 +622,7 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
     COUNTRY_FREE = ('/api/auth/', '/api/admin/', '/api/countries')
     ADMIN_API_PREFIXES = ('/api/admin', '/api/email', '/api/contacts')
     # Cargar archivos y procesar: administradores, o usuarios con permiso de edición sobre el país elegido
-    EDIT_API_PREFIXES = ('/api/upload', '/api/process', '/api/import/', '/api/models/', '/api/dataset/export')
+    EDIT_API_PREFIXES = ('/api/upload', '/api/preview', '/api/process', '/api/import/', '/api/models/', '/api/dataset/export')
 
     CSP = ("default-src 'self'; "
            "script-src 'self' 'unsafe-inline' https://accounts.google.com https://cdn.sheetjs.com; "
@@ -743,7 +772,7 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
 
     def _handle_auth_api(self, method, parsed):
         path = parsed.path
-        if not path.startswith('/api/auth/') and not path.startswith('/api/admin/') and path != '/api/countries':
+        if not path.startswith('/api/auth/') and not path.startswith('/api/admin/') and path not in ('/api/countries', '/api/countries/summary'):
             return False
         try:
             if path == '/api/auth/config' and method == 'GET':
@@ -804,6 +833,10 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(body_out)
                 return True
+            if path == '/api/countries/summary' and method == 'GET':
+                u = self._user()
+                allowed = [c for c in countries.list_countries() if auth.can_access_country(u, c['code'])]
+                return self.send_json({'countries': country_summary.for_countries(allowed, _dataset_file)}) or True
             if path == '/api/countries' and method == 'GET':
                 u = self._user()
                 allowed = [c for c in countries.list_countries() if auth.can_access_country(u, c['code'])]
@@ -814,6 +847,19 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
             if path == '/api/admin/countries' and method == 'POST':
                 u = self._user()
                 body = json.loads(self._read_body(20_000) or '{}')
+                if body.get('action') == 'delete':
+                    code = str(body.get('code') or '').strip().upper()
+                    if str(body.get('confirm') or '').strip().upper() != code:
+                        raise ValueError('Escribe el código del país para confirmar que quieres borrarlo.')
+                    if _PROC['running'] and _PROC.get('country') == code:
+                        raise ValueError('Ese país se está procesando. Espera a que termine.')
+                    countries.delete_country(code)
+                    auth.forget_country(code)
+                    _cached_info.clear()
+                    _uploads_sig.pop(code, None)
+                    country_summary.forget(code)
+                    auth.audit('country_deleted', by=u['email'], country=code)
+                    return self.send_json({'success': True}) or True
                 c = countries.add_country(body.get('code'), body.get('name'), body.get('currency') or 'USD', body.get('flag') or '🏳️')
                 auth.audit('country_created', by=u['email'], country=c['code'], name=c['name'])
                 return self.send_json({'success': True, 'country': c}) or True
@@ -1035,6 +1081,8 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
                                            'message': f'Llegaron {got} de {total} lotes. Vuelve a subir los reportes.'}, status=409)
                 batches = _batch_get_all(upload_id, total)
                 _batch_clear(upload_id)
+            if get('preview', '0') == '1':
+                return self.send_json(_preview_clean(batches))
             auth.audit('import_direct', by=user.get('email'), country=countries.current(), batches=total)
             return self.send_json(_import_clean(batches, force=get('force', '0') == '1', retrain=get('retrain', '0') == '1',
                                                 updated_by=user.get('email')))
@@ -1075,6 +1123,21 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
         except Exception as e:
             print(f'[seguimiento] {type(e).__name__}: {e}')
             return self.send_json({'error': 'storage_error', 'message': 'No se pudo acceder al seguimiento. Reintenta.'}, status=503)
+
+    def _handle_preview(self):
+        """Cuenta lo que traen los reportes detectados sin procesarlos."""
+        try:
+            if storage.enabled():
+                _sync_dp_cache_down()
+            c = find_candidate_files()
+            if not c['targetReport'] and not c['distributorPerformance']:
+                return self.send_json({'success': False, 'message': 'No hay reportes para revisar.'}, status=400)
+            data = preview.from_files(_dataset_file(), c['targetReport'], c['distributorPerformance'])
+            return self.send_json({'success': True, 'preview': data})
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            return self.send_json({'success': False, 'message': f'No se pudo leer el reporte: {e}'}, status=400)
 
     def do_HEAD(self):
         parsed = self._normalize_vercel_path()
@@ -1223,6 +1286,8 @@ class IntelligenceHubHandler(http.server.SimpleHTTPRequestHandler):
             return self._handle_followups('POST', parsed)
         if parsed.path == '/api/import/direct':
             return self._handle_direct_import(parsed, _u)
+        if parsed.path == '/api/preview':
+            return self._handle_preview()
         if parsed.path == '/api/models/retrain':
             return self._handle_retrain(_u)
 

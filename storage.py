@@ -20,6 +20,7 @@ Variables de entorno:
 import gzip
 import json
 import os
+import re
 import threading
 import time
 
@@ -113,6 +114,21 @@ def countries_save(items):
     col = db().countries
     for c in items:
         col.replace_one({'_id': c['code']}, {k: v for k, v in c.items() if k != 'code'}, upsert=True)
+
+
+def country_delete(code):
+    """Quita un país creado en la app y todo lo guardado con su prefijo "XX:"."""
+    if not re.fullmatch(r'[A-Z]{2}', code or '') or not _cc(code):
+        raise ValueError('Código de país inválido.')            # nunca un prefijo vacío: borraría Colombia
+    pre = {'$regex': f'^{code}:'}
+    d = db()
+    for col in (d.meta, d.snapshots, d.uploads):
+        col.delete_many({'_id': pre})
+    d.blobs.delete_many({'$or': [{'_id': pre}, {'_id': {'$regex': f'^upload:{code}:'}}, {'batchOf': f'{code}:batch'}]})
+    d.followups.delete_many({'scope': pre})
+    d.models.delete_one({'_id': code})
+    d.countries.delete_one({'_id': code})
+    _cache.pop(code, None)
 
 
 # ───────────── Auditoría ─────────────

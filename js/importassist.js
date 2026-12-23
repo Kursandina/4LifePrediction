@@ -108,6 +108,66 @@ function iaCancel(host) {
 // ───────────── Procesar (en segundo plano en local, síncrono en Vercel serverless) ─────────────
 async function iaProcess(force, host) {
   host = host || 'serverProcessStatus';
+  if (!force) return iaPreview(host);            // primero se muestra qué trae; se procesa al confirmar
+  return iaRun(true, host);
+}
+
+// ───────────── Vista previa: qué traen los reportes antes de procesarlos ─────────────
+function iaPreviewHtml(p) {
+  const n = v => Number(v || 0).toLocaleString('es-CO');
+  const cell = (k, v) => `<div style="min-width:120px;"><div style="font-size:0.7rem; color:var(--text-muted);">${k}</div><div style="font-weight:800;">${v}</div></div>`;
+  const grid = cells => `<div style="display:flex; flex-wrap:wrap; gap:10px 18px; margin-top:6px;">${cells.join('')}</div>`;
+  const sample = rows => `<details style="margin-top:6px;"><summary style="cursor:pointer; font-size:0.75rem;">${iaL('Ver las primeras filas', 'First rows')}</summary>
+    <div class="table-scroll"><table class="data-table" style="font-size:0.74rem;"><thead><tr><th>ID</th><th>${iaL('Nombre', 'Name')}</th><th>${iaL('Rango', 'Rank')}</th><th>VP</th><th>LP3</th><th>OV</th></tr></thead>
+    <tbody>${rows.map(r => `<tr><td>${iaEsc(r.id)}</td><td>${iaEsc(r.name)}</td><td>${iaEsc(getRankName(r.rankId))}</td><td>${n(r.vp)}</td><td>${n(r.lp3)}</td><td>${n(r.ov)}</td></tr>`).join('')}</tbody></table></div></details>`;
+  const block = (title, file, body) => `<div style="margin-top:10px; padding-top:8px; border-top:1px solid var(--border);">
+    <div style="font-weight:700; font-size:0.85rem;">${title}</div><div style="font-size:0.72rem; color:var(--text-muted);">${iaEsc(file)}</div>${body}</div>`;
+  const rowsInfo = r => [cell(iaL('Filas leídas', 'Rows read'), n(r.rows)), cell(iaL('Personas válidas', 'Valid people'), n(r.loaded)),
+    cell(iaL('Descartadas', 'Discarded'), n(r.skipped)), cell(iaL('ID repetidos', 'Duplicate IDs'), n(r.duplicates))];
+  const t = p.target, d = p.performance, prev = p.previous;
+  let html = '';
+  if (t) html += block(`🎯 Target Report · ${iaEsc(iaMonthName(t.month))}`, t.file, grid([...rowsInfo(t),
+    cell(iaL('VP total', 'Total PV'), n(t.vp)), cell(iaL('Con 100 VP o más', 'With 100+ PV'), n(t.active)),
+    cell(iaL('OV total', 'Total OV'), n(t.ov)), cell(iaL('Con teléfono', 'With phone'), n(t.withPhone))])
+    + (prev ? `<div style="font-size:0.75rem; color:var(--text-muted); margin-top:6px;">${iaL('Carga anterior', 'Previous upload')} (${iaEsc(iaMonthName(prev.month))}): ${n(prev.people)} ${iaL('personas', 'people')} · VP ${n(prev.vp)} · ${n(prev.active)} ${iaL('con 100 VP o más', 'with 100+ PV')}</div>` : '') + sample(t.sample));
+  else html += `<div style="margin-top:8px; font-size:0.8rem; color:var(--amber);">${iaL('Falta el Target Report.', 'Target Report missing.')}</div>`;
+  if (d) html += block(`📊 Distributor Performance${d.cached ? ` · ${iaL('ya cargado antes', 'already loaded')}` : ''}`, d.file, grid([...rowsInfo(d),
+    cell(iaL('Meses', 'Months'), d.months ? `${n(d.months)} (${iaEsc(d.firstMonth)} a ${iaEsc(d.lastMonth)})` : '0'),
+    cell(iaL('Activos último cierre', 'Active last close'), n(d.active)), cell(iaL('VP último cierre', 'PV last close'), n(d.vp))]) + sample(d.sample));
+  else html += `<div style="margin-top:8px; font-size:0.8rem; color:var(--amber);">${iaL('Falta el Distributor Performance.', 'Distributor Performance missing.')}</div>`;
+  return html;
+}
+
+// confirmJs: lo que ejecuta el botón de confirmar ('' = todavía no se puede procesar)
+function iaPaintPreview(host, p, confirmJs, okLabel) {
+  const warn = p.alerts.length > 0;
+  iaPaint(host, `<div style="font-weight:800;">🔎 ${iaL('Revisa los datos antes de procesar', 'Check the data before processing')}</div>
+    <div style="font-size:0.75rem; color:var(--text-muted);">${iaL('Todavía no se ha procesado ni cambiado nada.', 'Nothing has been processed or changed yet.')}</div>
+    ${warn ? `<ul style="margin:8px 0 0; padding-left:18px; font-size:0.82rem; color:var(--amber); font-weight:600;">${p.alerts.map(a => `<li>${iaEsc(a)}</li>`).join('')}</ul>`
+      : `<div style="margin-top:6px; font-size:0.8rem; color:var(--success);">✅ ${iaL('No se detectaron problemas. Compara las cifras con tu backoffice.', 'No problems found. Compare the figures with your back office.')}</div>`}
+    ${iaPreviewHtml(p)}
+    <div style="display:flex; gap:8px; margin-top:12px; flex-wrap:wrap;">
+      ${confirmJs ? `<button class="btn btn-primary btn-sm" onclick="${confirmJs}">${okLabel || (warn ? iaL('Procesar de todos modos', 'Process anyway') : iaL('Confirmar y procesar', 'Confirm and process'))}</button>` : ''}
+      <button class="btn btn-ghost btn-sm" onclick="iaCancel('${host}')">${iaL('Cancelar', 'Cancel')}</button></div>`, warn ? 'warn' : 'info');
+}
+
+async function iaPreview(host) {
+  host = host || 'serverProcessStatus';
+  iaPaint(host, iaBar(iaL('Contando los datos de los reportes…', 'Counting report data…'), 40));
+  try {
+    const r = await fetch('/api/preview', { method: 'POST', credentials: 'same-origin' });
+    const d = await iaJson(r);
+    if (!r.ok || !d.success) throw new Error(d.message || d.error || 'No se pudo leer el reporte');
+    const p = d.preview;
+    const ready = p.target && p.target.loaded && p.performance && p.performance.loaded;
+    // La persona ya vio las alertas: al confirmar se procesa sin volver a preguntar
+    iaPaintPreview(host, p, ready ? `iaRun(${p.alerts.length > 0},'${host}')` : '');
+  } catch (e) { iaPaint(host, `❌ ${iaEsc(e.message)}`, 'err'); }
+  return true;
+}
+
+async function iaRun(force, host) {
+  host = host || 'serverProcessStatus';
   const btn = document.getElementById('btnProcessServer');
   if (btn) { btn.disabled = true; }
   const isServerless = typeof AUTH !== 'undefined' && AUTH.cfg && AUTH.cfg.serverless;
@@ -318,12 +378,12 @@ function iaPrepareInWorker(files, onStage) {
 }
 
 // Devuelve la respuesta final del servidor. Los lotes intermedios se reintentan si falla la red.
-async function iaSendBatches(batches, force, onProgress) {
+async function iaSendBatches(batches, force, onProgress, preview) {
   const id = (crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random().toString(36).slice(2, 12));
   for (let i = 0; i < batches.length; i++) {
     const last = i === batches.length - 1;
     onProgress(i, last);
-    const url = `/api/import/direct?upload_id=${id}&batch_index=${i}&total_batches=${batches.length}${force ? '&force=1' : ''}`;
+    const url = `/api/import/direct?upload_id=${id}&batch_index=${i}&total_batches=${batches.length}${force ? '&force=1' : ''}${preview ? '&preview=1' : ''}`;
     for (let attempt = 0; ; attempt++) {
       let r;
       try {
@@ -383,8 +443,27 @@ async function iaUploadDirect(files, host) {
     return false;
   }
   IA.prepared = prep;
-  const res = await iaSendDirect(false, host);
-  return res && res.kind === 'dp' ? 'dp' : true;
+  await iaPreviewDirect(host);
+  return true;
+}
+
+async function iaPreviewDirect(host) {
+  try {
+    const res = await iaSendBatches(IA.prepared.batches, false, () => iaPaint(host, iaBar(iaL('Contando los datos…', 'Counting data…'), 45)), true);
+    const p = res.preview, hasTarget = IA.prepared.kinds.includes('target');
+    const dpOnly = !hasTarget && p.performance && !p.performance.cached;
+    iaPaintPreview(host, p, (dpOnly || (p.target && p.performance)) ? `iaConfirmDirect(${p.alerts.length > 0},'${host}')` : '',
+      dpOnly ? iaL('Guardar este Performance', 'Save this Performance') : '');
+  } catch (e) { iaPaint(host, `❌ ${iaEsc(e.message)}`, 'err'); }
+}
+
+async function iaConfirmDirect(force, host) {
+  const res = await iaSendDirect(force, host);
+  if (res && res.kind === 'dp') {
+    iaPaint(host, `✅ ${iaL('Distributor Performance guardado. Sube el Target Report para procesar.', 'Distributor Performance saved. Upload the Target Report to process.')}`, 'ok');
+    IA.status = null;
+    if (typeof pollServerStatus === 'function') pollServerStatus();
+  }
 }
 
 // Reentrenamiento completo (backtest de 12 meses): opcional, las cargas normales usan los coeficientes guardados
@@ -406,10 +485,8 @@ async function iaUploadFiles(fileList, host) {
   const files = [...fileList];
   if (!files.length) return;
   const got = {};
-  const direct = await iaUploadDirect(files, host);
-  if (direct === true) return;
-  if (direct === 'dp') got.dp = 'direct';
-  for (const f of direct ? [] : files) {
+  if (await iaUploadDirect(files, host)) return;
+  for (const f of files) {
     try {
       let label = iaL('Subiendo', 'Uploading') + ' ' + f.name;
       iaPaint(host, iaBar(label, 5));
@@ -454,7 +531,7 @@ async function iaUploadFiles(fileList, host) {
             'No Distributor Performance loaded yet. Upload it once (it is monthly): after that each Target Report is processed on its own, reusing it.')
       : iaL('Falta el Target Report del mismo corte; súbelo y se procesa solo.', 'The Target Report from the same cut is missing; upload it and it will process automatically.');
     iaPaint(host, `✅ ${iaL('Recibí el', 'Received')} <strong>${have}</strong>. ${hint}
-      <button class="btn btn-secondary btn-sm" style="margin-left:8px;" onclick="iaProcess(false,'${host}')">${iaL('Procesar con el último que haya', 'Process with latest available')}</button>`, 'warn');
+      <button class="btn btn-secondary btn-sm" style="margin-left:8px;" onclick="iaPreview('${host}')">${iaL('Ver datos del archivo', 'Check file data')}</button>`, 'warn');
   }
   if (typeof pollServerStatus === 'function') pollServerStatus();
   iaInject();

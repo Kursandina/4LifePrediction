@@ -23,6 +23,7 @@ import re
 import changes
 import clock
 import predictor
+import retention
 import churn
 import snapshots
 
@@ -1780,6 +1781,7 @@ def train_models(dp_history, months_list, country_code, dp_key=None):
     print(f"     ✅ Muestras: {bt.get('metrics', {}).get('samples')} | AUC validación h=3: {val.get('auc')} (baseline LP3 {val.get('aucBaselineLP3')}) | Brier: {val.get('brier')} (ingenuo {val.get('brierNaive')})")
     print("  🛡️ Entrenando modelo de riesgo de caída...")
     churn_res = churn.run_churn_backtest(dp_history, RANK_BY_ID, groups)
+    churn_res['retention'] = retention.train(groups or [])     # viaja junto al riesgo de caída
     _save_trained_models(country_code, bt.get('models', {}), rank_stats, churn_res, bt, len(dp_history), dp_key=dp_key)
     return bt, rank_stats, churn_res
 
@@ -1942,6 +1944,7 @@ def run_integration(target_path, dist_perf_path=None, progress=None, target_data
             if not aff.get('department') and hist_rec.get('department'):
                 aff['department'] = hist_rec['department']
             aff['history'] = hist_rec.get('history', [])[:12]
+            aff['rankDates'] = hist_rec.get('rankDates') or {}
             full_hist = hist_rec.get('history', [])
         else:
             aff['history'] = []
@@ -2070,7 +2073,8 @@ def run_integration(target_path, dist_perf_path=None, progress=None, target_data
             'leaderId': hist_rec.get('enrollerId'),  # Matriculador oficial verídico
             'enrollerName': hist_rec.get('enrollerName', ''),
             'leaderName': hist_rec.get('enrollerName', ''),  # Matriculador = Enroller
-            'history': hist_list[:12]
+            'history': hist_list[:12],
+            'rankDates': hist_rec.get('rankDates') or {}
         }
         assign_current_rank(aff_obj, hist_rec.get('highestRank'))
         if is_strictly_complying:
@@ -2130,6 +2134,17 @@ def run_integration(target_path, dist_perf_path=None, progress=None, target_data
     t1 = time.time()
     total_time = round(t1 - t0, 2)
 
+    # Permanencia a 3 y 6 meses, y reactivación
+    ret = churn_res.get('retention')
+    if predictor.np is not None:
+        groups = predictor.history_groups(dp_history, RANK_BY_ID, 2)
+        if ret is None:                  # coeficientes guardados antes de existir estas predicciones
+            ret = retention.train(groups)
+        outlook = retention.predict(ret.get('models'), dp_history, groups)
+        for a in final_affiliates:
+            if a.get('rankId') != 'preferred_customer' and a['id'] in outlook:
+                a['outlook'] = outlook[a['id']]
+
     # --- Builder Bonus oficial en COP ---
     _p("Armando la red y guardando resultados", 86)
     print(f"  🎁 Calculando Builder Bonus (COP) para {len(final_affiliates)} afiliados...")
@@ -2182,6 +2197,7 @@ def run_integration(target_path, dist_perf_path=None, progress=None, target_data
             'consistency': consistency,
             'churn': churn_res.get('metrics'),
             'churnModel': churn_model,
+            'retention': ret,
             'trainedAt': (cached_models or {}).get('trainedAt') or clock.iso(),
             'pretrained': bool(cached_models),
             'config': fc_cfg,
@@ -2363,6 +2379,8 @@ def pack_dataset(payload):
             fc_packed,
             a.get('churn') or None,
             bb_packed,
+            a.get('rankDates') or 0,
+            a.get('outlook') or 0,
         ])
 
     out = {k: v for k, v in payload.items() if k != 'affiliates'}
@@ -2466,9 +2484,11 @@ def hydrate_dataset(data):
             'advancementEval': ev,
             'forecast': fc,
             'builderBonus': bb,
+            'rankDates': (r[29] if len(r) > 29 else 0) or {},
         }
         if r[27] is not None:
             aff['churn'] = r[27]
+        aff['outlook'] = (r[30] if len(r) > 30 else 0) or {}
         affiliates.append(aff)
 
     out = {k: v for k, v in data.items() if k not in ('rows', 'tables')}

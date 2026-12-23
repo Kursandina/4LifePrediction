@@ -16,6 +16,8 @@ Que hace (en vez del promedio simple de requisitos):
 
 import json
 import math
+
+import boosting
 import os
 
 try:
@@ -221,6 +223,26 @@ FEATURE_NAMES = [
     'rango_0', 'rango_1', 'rango_2', 'rango_3a5', 'progreso_lp3_x_rango',
 ]
 BACKTEST_HORIZONS = (1, 3, 6)
+# Señales adicionales que solo usan los modelos candidatos. Ventana fija de 7 meses (6 previos + el actual).
+EXTRA_FEATURES = ['racha_vp', 'crec_lp3', 'crec_ov', 'max_lp3_rel', 'vp_prom3', 'lp3_sobre_ov', 'meses_creciendo']
+
+
+def extra_features(vp_s, lp3_s, ov_s, req3):
+    vp, lp3, ov = (([0.0] * 7 + [float(x or 0) for x in s])[-7:] for s in (vp_s, lp3_s, ov_s))
+    streak = 0
+    for v in reversed(vp):
+        if v < 100:
+            break
+        streak += 1
+    return [
+        streak / 7.0,
+        _clip(lp3[-1] / max(sum(lp3[-4:-1]) / 3.0, 50.0), 0, 3),
+        _clip(ov[-1] / max(sum(ov[-4:-1]) / 3.0, 200.0), 0, 3),
+        _clip(max(lp3) / (req3 if req3 > 0 else 1500.0), 0, 1.5),
+        _clip(sum(vp[-3:]) / 300.0, 0, 3),
+        _clip(lp3[-1] / max(ov[-1], 1.0), 0, 1),
+        sum(1 for a, b in zip(lp3, lp3[1:]) if b > a) / 6.0,
+    ]
 
 
 def _clip(x, lo, hi):
@@ -247,7 +269,7 @@ def build_features(spec, peak, vp, lp3, ov, vp_s, lp3_s, ov_s, h, stats=None):
         1.0 if peak == 0 else 0.0, 1.0 if peak == 1 else 0.0, 1.0 if peak == 2 else 0.0,
         1.0 if 3 <= peak <= 5 else 0.0,
         prog3 * (1.0 if peak >= 1 else 0.0),
-    ]
+    ] + extra_features(vp_s, lp3_s, ov_s, req3)
 
 
 def train_logistic(X, y, l2=3.0, iters=30):
@@ -275,6 +297,8 @@ def train_logistic(X, y, l2=3.0, iters=30):
 
 
 def predict_logistic(model, x):
+    if model.get('type') == 'gbm':
+        return boosting.predict(model, x)
     z = model['w'][0]
     for wi, xi, mi, si in zip(model['w'][1:], x, model['mu'], model['sd']):
         z += wi * (xi - mi) / si
@@ -339,6 +363,7 @@ class _Vol:
 
     def __init__(self, vp, lp3, ov, t_vp, t_lp3, t_ov, m):
         self.vp, self.lp3, self.ov = vp, lp3, ov
+        self.t_vp, self.t_lp3, self.t_ov = t_vp, t_lp3, t_ov
         self.v3, self.s3 = _drift_np(t_lp3, m)
         self.vo, self.so = _drift_np(t_ov, m)
         self.ok, self.n6 = _active_np(t_vp, m)
@@ -355,8 +380,22 @@ class _Vol:
         p = p * _p_volume_np(self.lp3, rq3, self.v3, self.s3, k)
         return p * _p_volume_np(self.ov, rqo, self.vo, self.so, k)
 
+    def extra(self, rq3):
+        """Las EXTRA_FEATURES de todas las filas (mismas fórmulas que extra_features)."""
+        vp, lp3, ov = (window(t, t.shape[1] - 1, 7) for t in (self.t_vp, self.t_lp3, self.t_ov))
+        streak = np.cumprod(vp[:, ::-1] >= 100, axis=1).sum(1)
+        return [
+            streak / 7.0,
+            np.clip(lp3[:, -1] / np.maximum(lp3[:, -4:-1].sum(1) / 3.0, 50.0), 0, 3),
+            np.clip(ov[:, -1] / np.maximum(ov[:, -4:-1].sum(1) / 3.0, 200.0), 0, 3),
+            np.clip(lp3.max(1) / np.where(rq3 > 0, rq3, 1500.0), 0, 1.5),
+            np.clip(vp[:, -3:].sum(1) / 300.0, 0, 3),
+            np.clip(lp3[:, -1] / np.maximum(ov[:, -1], 1.0), 0, 1),
+            (np.diff(lp3, axis=1) > 0).sum(1) / 6.0,
+        ]
+
     def features(self, rq_lp, rq3, rqo, peak, h):
-        """Matriz (n, 16): mismas columnas y orden que FEATURE_NAMES."""
+        """Matriz (n, 23): FEATURE_NAMES (16, las del modelo base) seguidas de EXTRA_FEATURES."""
         prog3 = np.minimum(self.lp3 / np.where(rq3 > 0, rq3, 1500.0), 1.0)
         progo = np.minimum(self.ov / np.where(rqo > 0, rqo, 30000.0), 1.0)
         b3, bo = np.maximum(self.lp3, 50.0), np.maximum(self.ov, 200.0)
@@ -369,11 +408,13 @@ class _Vol:
             np.minimum(self.vp, 300.0) / 300.0,
             f(peak == 0), f(peak == 1), f(peak == 2), f((peak >= 3) & (peak <= 5)),
             prog3 * f(peak >= 1),
-        ])
+        ] + self.extra(rq3))
 
 
 def predict_logistic_np(model, X):
-    """predict_logistic para una matriz completa."""
+    """predict_logistic para una matriz completa (también evalúa el modelo de árboles)."""
+    if model.get('type') == 'gbm':
+        return boosting.predict_np(model, X)
     w, mu, sd = (np.asarray(model[k], dtype=float) for k in ('w', 'mu', 'sd'))
     c = min(len(w) - 1, len(mu), len(sd), X.shape[1])
     z = w[0] + ((X[:, :c] - mu[:c]) / sd[:c]) @ w[1:c + 1]
@@ -438,6 +479,40 @@ def _eval_split(model, X, ys, peak, lp3, base_train):
     return out
 
 
+# Candidatos para el modelo de ascenso. El primero es el de siempre y solo se reemplaza si otro lo supera.
+CANDIDATES = (
+    ('logistica', 'Logística (actual)', lambda X, y: train_logistic(X[:, :len(FEATURE_NAMES)], y)),
+    ('logistica_ampliada', 'Logística con más señales', train_logistic),
+    ('arboles', 'Árboles potenciados', lambda X, y: boosting.train(X, y)),
+)
+
+
+def select_model(X, y, ts):
+    """Compara los candidatos en dos periodos posteriores distintos. Devuelve (clave, comparación).
+    Un candidato entra solo si en AMBOS mejora el AUC (al menos 0.005) sin empeorar el Brier."""
+    uniq = np.unique(ts)
+    if len(uniq) < 3:
+        return 'logistica', []
+    a, b = uniq[max(1, int(len(uniq) * 0.4))], uniq[max(2, int(len(uniq) * 0.6))]
+    folds = [(ts < a, (ts >= a) & (ts < b)), (ts < b, ts >= b)]
+    if any(tr.sum() < 300 or te.sum() < 100 or not 0 < y[tr].sum() < tr.sum() for tr, te in folds):
+        return 'logistica', []
+    scores = {}
+    for key, _name, fit in CANDIDATES:
+        scores[key] = []
+        for tr, te in folds:
+            tr = boosting.sample(tr)                          # mismas filas para todos: comparación justa
+            ps = predict_logistic_np(fit(X[tr], y[tr]), X[te])
+            scores[key].append((_auc(ps, y[te]) or 0.5, float(((ps - y[te]) ** 2).mean())))
+    ref = scores['logistica']
+    passed = [k for k, v in scores.items() if k != 'logistica'
+              and all(c[0] >= r[0] + 0.005 and c[1] <= r[1] for c, r in zip(v, ref))]
+    best = max(passed, key=lambda k: scores[k][0][0]) if passed else 'logistica'   # se elige por el 1er periodo
+    table = [{'key': k, 'name': n, 'auc': round(scores[k][1][0], 3), 'brier': round(scores[k][1][1], 4),
+              'aucPrev': round(scores[k][0][0], 3), 'chosen': k == best} for k, n, _ in CANDIDATES]
+    return best, table
+
+
 def run_backtest(dp_history, rank_by_id, rank_by_order, groups=None):
     """
     Backtest cronologico con regresion logistica (requiere numpy).
@@ -488,12 +563,16 @@ def run_backtest(dp_history, rank_by_id, rank_by_order, groups=None):
         te = ~tr
         if tr.sum() < 300 or te.sum() < 100:
             tr, te = np.ones(len(y), bool), np.zeros(len(y), bool)
-        m_val = train_logistic(X[tr], y[tr])
+        best, comparison = select_model(X, y, ts)
+        fit = next(f for k, _n, f in CANDIDATES if k == best)
+        m_val = fit(X[tr], y[tr])
         metrics['horizons'][str(h)] = {
             'samples': len(y),
+            'model': best,
+            'comparison': comparison,
             'validation': _eval_split(m_val, X[te], y[te], peak[te], lp3[te], float(y[tr].mean())) if te.any() else None,
         }
-        models[str(h)] = train_logistic(X, y)
+        models[str(h)] = fit(X, y)
     metrics['samples'] = total
     metrics['features'] = FEATURE_NAMES
     metrics['note'] = ('Validación temporal: se entrena con los meses más antiguos y se mide en los más '

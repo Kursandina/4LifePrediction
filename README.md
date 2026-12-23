@@ -104,6 +104,17 @@ En la vista **🔮 Predicciones** puedes desplegar la **Guía Oficial de Rangos 
 - Ranking ordenado por probabilidad de ascenso
 - Guía desplegable oficial de requisitos por rango
 
+### 🎯 Oportunidades
+* **Recuperar rango:** quienes hoy califican por debajo de su rango más alto, ordenados por cercanía (solo Target Report).
+* **Primeros 90 días:** primer volumen (de los últimos 12 meses) en el mes en curso o los dos anteriores. Los reportes no traen fecha de inscripción.
+* **Logros y aniversarios:** ascensos del mes y aniversarios con las fechas oficiales de rango (Diamante+). Datos ya procesados deben volver a procesarse.
+* **Países:** resumen de todos los países que el usuario puede ver (`/api/countries/summary`).
+
+* **Reactivar / Riesgo 3 meses / supervivencia de nuevos** (`retention.py`): probabilidades con su acierto validado en cada pestaña.
+* **Modelo de ascenso** (`boosting.py`): al reentrenar se comparan tres candidatos en dos periodos; solo se reemplaza el actual si otro mejora en ambos.
+* **Vista previa:** antes de procesar se muestran filas, personas, totales y alertas (`/api/preview`); nada se guarda hasta confirmar.
+* **Borrar país:** *Accesos → Países* (solo los creados en la app; borra también sus datos).
+
 ## 🤖 Motor de Predicción (v2 — calibrado con tus datos)
 
 Cada vez que procesas los reportes, `predictor.py` hace esto:

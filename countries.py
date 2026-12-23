@@ -9,6 +9,7 @@ countries.py — Soporte multi-país: catálogo de países, rutas de datos por p
 """
 import json
 import os
+import shutil
 import re
 import threading
 import unicodedata
@@ -101,6 +102,30 @@ def add_country(code, name, currency='USD', flag='🏳️'):
             with open(_custom_file(), 'w', encoding='utf-8') as f:
                 json.dump({'countries': items}, f, ensure_ascii=False, indent=2)
     return get(code)
+
+
+def delete_country(code):
+    """Borra un país creado en la app junto con sus datos. Los que vienen en config/countries.json no se borran.
+    La carpeta import/<PAÍS>/ no se toca: son archivos que puso el usuario."""
+    code = str(code or '').strip().upper()
+    c = get(code)
+    if not c:
+        raise ValueError('Ese país no existe.')
+    if not c.get('custom') or code in (LEGACY, default_code()):
+        raise ValueError('Ese país viene con la aplicación y no se puede borrar.')
+    with _lock:
+        items = [x for x in _custom() if str(x['code']).upper() != code]
+        if storage.enabled():
+            storage.country_delete(code)
+        else:
+            with open(_custom_file(), 'w', encoding='utf-8') as f:
+                json.dump({'countries': items}, f, ensure_ascii=False, indent=2)
+    for path in (dataset_file(code), dataset_file(code) + '.gz', dp_cache_file(code), dp_cache_file(code) + '.meta.json',
+                 followups_file(code)):
+        if os.path.exists(path):
+            os.remove(path)
+    for folder in (uploads_dir(code), snap_dir(code)):
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 # ───────────── País actual (por hilo) ─────────────

@@ -4,7 +4,7 @@
   const SLUG = {
     dashboard: 'panel', today: 'hoy', affiliates: 'afiliados', leaders: 'lideres',
     analysis: 'metricas', predictions: 'predicciones', import: 'importar',
-    organization: 'organizacion', access: 'accesos',
+    organization: 'organizacion', access: 'accesos', opportunities: 'oportunidades',
     'affiliate-detail': 'afiliado', 'leader-detail': 'lider'
   };
   const PAGE = {};

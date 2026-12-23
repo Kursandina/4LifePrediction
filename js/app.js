@@ -177,6 +177,9 @@ function navigateTo(page, data = null) {
     case 'today':
       contentArea.innerHTML = renderTodayPage();
       break;
+    case 'opportunities':
+      contentArea.innerHTML = renderOpportunitiesPage();
+      break;
     case 'settings':
       contentArea.innerHTML = renderSettingsPage();
       break;
@@ -327,6 +330,12 @@ function renderSidebar() {
           <a data-page="today" title="Qué hacer hoy" onclick="navigateTo('today')" class="${AppState.currentPage === 'today' ? 'active' : ''}">
             <span class="nav-icon">${uiIcon('today', 18)}</span>
             <span class="nav-label">Qué hacer hoy</span>
+          </a>
+        </li>
+        <li>
+          <a data-page="opportunities" title="${es ? 'Oportunidades' : 'Opportunities'}" onclick="navigateTo('opportunities')" class="${AppState.currentPage === 'opportunities' ? 'active' : ''}">
+            <span class="nav-icon">${uiIcon('trendUp', 18)}</span>
+            <span class="nav-label">${es ? 'Oportunidades' : 'Opportunities'}</span>
           </a>
         </li>
         <li>
@@ -1667,6 +1676,16 @@ function renderForecastModelCard(es) {
       <td><span class="badge" style="background:${cx[level]}22; color:${cx[level]};">${'●'.repeat(level)}${'○'.repeat(5 - level)}</span></td>
     </tr>`;
   }).join('');
+  // Qué modelo quedó en cada horizonte y cómo les fue a los candidatos en el periodo más reciente
+  const compRows = ['1', '3', '6'].flatMap(h => ((hz[h] && hz[h].comparison) || []).map(c => `<tr>
+      <td>${h} ${es ? (h === '1' ? 'mes' : 'meses') : 'mo'}</td><td>${c.name}</td><td>${c.aucPrev}</td><td>${c.auc}</td><td>${c.brier}</td>
+      <td>${c.chosen ? `<span class="badge badge-success">${es ? 'En uso' : 'In use'}</span>` : ''}</td></tr>`)).join('');
+  const compare = compRows ? `<h4 style="margin:18px 0 6px; font-size:0.9rem;">${es ? 'Comparación de modelos' : 'Model comparison'}</h4>
+      <p class="stat-explain" style="font-size:0.78rem; color:var(--text-muted); margin:0 0 8px;">${es ? 'Se prueban en dos periodos distintos. Un candidato reemplaza al actual solo si mejora en ambos; así que es normal que a veces gane el de siempre.' : 'Tested on two separate periods. A candidate replaces the current model only if it improves on both.'}</p>
+      <div class="table-scroll"><table class="data-table">
+        <thead><tr><th>${es ? 'Horizonte' : 'Horizon'}</th><th>${es ? 'Modelo' : 'Model'}</th><th>AUC ${es ? 'periodo anterior' : 'earlier'}</th><th>AUC ${es ? 'reciente' : 'recent'}</th><th>Brier</th><th></th></tr></thead>
+        <tbody>${compRows}</tbody>
+      </table></div>` : '';
   return `
     <details class="card" style="margin-top:20px;">
       <summary style="cursor:pointer; font-weight:700; font-size:0.95rem;">📐 ${es ? 'Precisión del modelo (backtest) y complejidad real por rango' : 'Model accuracy (backtest) & real rank complexity'}</summary>
@@ -1677,6 +1696,7 @@ function renderForecastModelCard(es) {
         <thead><tr><th>${es ? 'Horizonte' : 'Horizon'}</th><th>${es ? 'Casos validación' : 'Validation n'}</th><th>${es ? 'Tasa real' : 'Base rate'}</th><th>AUC</th><th>Top 10%</th><th>Brier</th></tr></thead>
         <tbody>${rows}</tbody>
       </table></div>
+      ${compare}
       <h4 style="margin:18px 0 6px; font-size:0.9rem;">${es ? 'Complejidad real por rango (datos de Colombia)' : 'Real complexity by rank (Colombia data)'}</h4>
       <p class="stat-explain" style="font-size:0.78rem; color:var(--text-muted); margin:0 0 8px;">${es ? 'Avance mensual real = % de afiliados que alcanzaron ese rango como nuevo máximo cada mes. "% cumplen" = proporción de afiliados activos (VP ≥ 100) que ya tiene el LP3 / OV exigido: mientras menos lo cumplen, más difícil es el requisito.' : ''}</p>
       <div class="table-scroll"><table class="data-table">

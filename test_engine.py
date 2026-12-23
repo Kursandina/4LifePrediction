@@ -13,6 +13,14 @@ import churn
 import mailer
 import predictor
 import processor
+import country_summary
+import boosting
+import json
+import preview
+import retention
+import tempfile
+import unittest.mock
+import countries
 import snapshots
 
 
@@ -1312,6 +1320,102 @@ def write_reports(d, people, n_target):
     write_target(tp, [dict(p, vp=p['vp'][0], lp3=p['lp3'][0] * 1.1, ov=p['ov'][0] * 1.1) for p in people[:n_target]])
     write_dp(dp, people)
     return tp, dp
+
+
+class OpportunitiesTests(unittest.TestCase):
+    def test_rank_dates_survive_pack_and_hydrate(self):
+        aff = make_aff(1, rankDates={'diamond': '2024-12'})
+        payload = {'affiliates': [aff, make_aff(2)], 'monthsTracked': []}
+        back = processor.hydrate_dataset(processor.pack_dataset(payload))['affiliates']
+        self.assertEqual(back[0]['rankDates'], {'diamond': '2024-12'})
+        self.assertEqual(back[1]['rankDates'], {})
+
+    def test_hydrate_accepts_datasets_without_rank_dates(self):
+        packed = processor.pack_dataset({'affiliates': [make_aff(1)], 'monthsTracked': []})
+        packed['rows'] = [r[:29] for r in packed['rows']]
+        self.assertEqual(processor.hydrate_dataset(packed)['affiliates'][0]['rankDates'], {})
+
+    def test_country_summary_counts_only_verifiable_forecasts(self):
+        fc = {'eligible': True, 'probability': {'0': 95, '1': 50, '3': 80}}
+        base = dict(inTargetReport=True, forecast=fc, vp=120, advancementEval={'progress': 50})
+        people = [dict(base, id='1'),
+                  dict(base, id='2', vp=40, advancementEval={'status': 'below_highrank', 'progress': 50}),
+                  {'id': '3', 'inTargetReport': False, 'vp': 300, 'churn': {'risk': 70}}]
+        s = country_summary.summarize({'activeMonth': '2026-11', 'affiliates': people})
+        self.assertEqual((s['people'], s['inTarget'], s['activeNow']), (3, 2, 1))
+        self.assertEqual((s['ready'], s['expected1'], s['expected3'], s['atRisk']), (1, 0.5, 0.8, 1))
+
+
+class ForecastExtensionsTests(unittest.TestCase):
+    def test_extra_features_match_between_scalar_and_vectorized(self):
+        np = predictor.np
+        series = [[0, 0, 120, 100, 0, 130, 140, 150, 90], [50, 100]]
+        for s in series:
+            tail = predictor.window(np.array([s], float), len(s) - 1, 7)
+            vol = predictor._Vol(*[np.array([float(s[-1])])] * 3, tail, tail * 10, tail * 20, np.array([len(s)]))
+            got = [float(c[0]) for c in vol.extra(np.array([1000.0]))]
+            want = predictor.extra_features(s, [x * 10 for x in s], [x * 20 for x in s], 1000.0)
+            for a, b in zip(got, want):
+                self.assertAlmostEqual(a, b)
+
+    def test_boosting_learns_a_non_linear_rule_and_matches_scalar(self):
+        np = predictor.np
+        X = np.random.RandomState(1).rand(2000, 3)
+        y = ((X[:, 0] > 0.5) != (X[:, 1] > 0.5)).astype(float)          # XOR: una logística no puede
+        model = json.loads(json.dumps(boosting.train(X, y)))           # debe sobrevivir a JSON
+        ps = predictor.predict_logistic_np(model, X)
+        self.assertGreater(predictor._auc(ps, y), 0.9)
+        self.assertAlmostEqual(predictor.predict_logistic(model, X[0].tolist()), ps[0])
+
+    def test_candidate_is_not_adopted_without_a_real_gain(self):
+        np = predictor.np
+        rng = np.random.RandomState(3)
+        X = rng.rand(3000, len(predictor.FEATURE_NAMES) + len(predictor.EXTRA_FEATURES))
+        y = (rng.rand(3000) < 0.1).astype(float)                        # ruido puro
+        best, table = predictor.select_model(X, y, np.repeat(np.arange(6), 500))
+        self.assertEqual((best, len(table)), ('logistica', 3))
+
+    def test_retention_cohorts(self):
+        np = predictor.np
+        V = np.array([[0, 0, 0, 0, 120, 0],          # nuevo (empezó hace 1 mes antes de t=6)
+                      [120, 0, 0, 0, 0, 0],          # inactivo que estuvo activo
+                      [0, 0, 0, 0, 0, 0],            # nunca activo
+                      [110, 110, 110, 110, 110, 110]], float)
+        self.assertEqual(retention._cohort('risk3', V, 6)[0].tolist(), [3])
+        self.assertEqual(retention._cohort('react3', V, 6)[0].tolist(), [0, 1])
+        i, (age,) = retention._cohort('stay3', V, 6)
+        self.assertEqual((i.tolist(), age.tolist()), ([0], [1.0]))
+
+    def test_outlook_survives_pack_and_hydrate(self):
+        payload = {'affiliates': [make_aff(1, outlook={'react3': 12.5})], 'monthsTracked': []}
+        back = processor.hydrate_dataset(processor.pack_dataset(payload))['affiliates']
+        self.assertEqual(back[0]['outlook'], {'react3': 12.5})
+
+    def test_preview_flags_suspicious_report_without_saving(self):
+        people = [dict(make_aff(i), lp3=0, ov=10, vp=120) for i in range(3)]
+        with tempfile.TemporaryDirectory() as d:
+            target = os.path.join(d, 'dataset.json')
+            p = preview.build(target, ('2026-11', people + [people[0]], 'Target.csv'))
+            self.assertFalse(os.path.exists(target))
+        self.assertEqual((p['target']['loaded'], p['target']['duplicates'], p['target']['active']), (4, 1, 4))
+        self.assertIn('LP 3 niveles', p['target']['empty'])
+        self.assertTrue(any('repetidos' in a for a in p['alerts']))
+
+
+class CountryDeleteTests(unittest.TestCase):
+    def test_only_custom_countries_are_deleted_with_their_data(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d, unittest.mock.patch.dict(os.environ, {'FOURLIFE_DATA_DIR': d}), \
+                unittest.mock.patch.object(countries.storage, 'enabled', lambda: False):
+            countries.add_country('EC', 'Ecuador')
+            path = countries.dataset_file('EC')
+            open(path, 'w').close()
+            countries.delete_country('EC')
+            self.assertFalse(countries.valid('EC'))
+            self.assertFalse(os.path.exists(path))
+            for builtin in ('CO', 'VE', 'ZZ'):
+                with self.assertRaises(ValueError):
+                    countries.delete_country(builtin)
 
 
 class VectorizedTests(unittest.TestCase):

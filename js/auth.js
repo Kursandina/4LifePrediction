@@ -168,8 +168,8 @@ async function auRenderAccess() {
     <div class="card" style="margin-top:var(--space-lg);">
       <div class="card-header"><div class="card-title">🌎 ${auL('Países', 'Countries')} (${cl.length})</div></div>
       <table class="table" style="width:100%; font-size:0.85rem;">
-        <thead><tr style="text-align:left;"><th>${auL('País', 'Country')}</th><th>${auL('Código', 'Code')}</th><th>${auL('Moneda', 'Currency')}</th><th>${auL('Mapa', 'Map')}</th></tr></thead>
-        <tbody>${cl.map(c => `<tr><td><span style="display:inline-flex; align-items:center; gap:8px;">${ctFlag(c, 14)}${auEsc(c.name)}</span></td><td>${auEsc(c.code)}</td><td>${auEsc(c.currency || '')}</td><td>${c.geo ? '✅' : '—'}</td></tr>`).join('')}</tbody>
+        <thead><tr style="text-align:left;"><th>${auL('País', 'Country')}</th><th>${auL('Código', 'Code')}</th><th>${auL('Moneda', 'Currency')}</th><th>${auL('Mapa', 'Map')}</th><th></th></tr></thead>
+        <tbody>${cl.map(c => `<tr><td><span style="display:inline-flex; align-items:center; gap:8px;">${ctFlag(c, 14)}${auEsc(c.name)}</span></td><td>${auEsc(c.code)}</td><td>${auEsc(c.currency || '')}</td><td>${c.geo ? '✅' : '—'}</td><td style="text-align:right;">${c.custom ? `<button class="btn btn-ghost btn-sm" onclick="auDeleteCountry('${auEsc(c.code)}')">🗑️ ${auL('Borrar', 'Delete')}</button>` : `<span style="font-size:0.72rem; color:var(--text-muted);">${auL('Incluido', 'Built in')}</span>`}</td></tr>`).join('')}</tbody>
       </table>
       <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-top:14px;">
         <input id="auCCode" class="form-control" style="max-width:90px;" maxlength="2" placeholder="EC" title="ISO 3166-1 (2 letras)">
@@ -230,6 +230,16 @@ async function auCreateCountry() {
   const body = { code: document.getElementById('auCCode').value, name: document.getElementById('auCName').value, currency: document.getElementById('auCCur').value };
   const r = await auJson('/api/admin/countries', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   if (r.ok) auRenderAccess(); else { msg.style.color = 'var(--danger)'; msg.textContent = r.data.message || r.data.error; }
+}
+
+async function auDeleteCountry(code) {
+  const typed = prompt(auL(`Se borrará el país ${code} con su dataset, historial, seguimientos y precisión guardada. No se puede deshacer.\n\nEscribe ${code} para confirmar:`,
+    `Country ${code} and all its data will be deleted. This cannot be undone.\n\nType ${code} to confirm:`));
+  if (typed === null) return;
+  const r = await auJson('/api/admin/countries', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'delete', code, confirm: typed }) });
+  if (!r.ok) return alert(r.data.message || r.data.error);
+  if (typeof store !== 'undefined') await store.clearServerCache(code);      // copia guardada en el navegador
+  location.reload();                                                          // refresca el selector de país
 }
 
 async function auRemoveUser(email) {

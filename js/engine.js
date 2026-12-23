@@ -730,7 +730,9 @@ class DataStore {
         history,
         advancementEval: ev,
         forecast: fc,
-        builderBonus: bb
+        builderBonus: bb,
+        rankDates: r[29] || {},         // mes en que alcanzó cada rango (Diamante+)
+        outlook: r[30] || {}            // permanencia y reactivación (retention.py)
       };
       if (r[27] != null) aff.churn = r[27];
       return aff;
